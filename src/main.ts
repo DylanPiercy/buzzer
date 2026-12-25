@@ -1,6 +1,12 @@
 import {
   questionElapsedMs,
   questionClockRunning,
+  questionClockText,
+  questionRemainingMs,
+  questionTimeoutDue,
+  questionWarningMs,
+  minQuestionLimitSeconds,
+  maxQuestionLimitSeconds,
   timingStatistics,
   formatQuestionTime,
   type QuestionTiming,
@@ -112,9 +118,14 @@ let lobbyExitPending = false;
 let displayConnection: ReturnType<typeof api.trackDisplay> | undefined;
 let effectsBaseline: GameState | undefined;
 const countdownCues = new CountdownCues();
+const questionCountdownCues = new CountdownCues();
+let shownExpiredQuestion = '';
+let questionTimeoutAttempt: { key: string; pending: boolean; retryAt: number } | undefined;
 function resetEffects() {
   effectsBaseline = undefined;
   countdownCues.reset();
+  questionCountdownCues.reset();
+  shownExpiredQuestion = '';
   clearDisplayEffects();
 }
 let draftName = '',
@@ -480,7 +491,13 @@ function canEditGameSettings(): boolean {
   return role === 'host' && !!game && game.owner === uid && game.state.phase !== 'ended';
 }
 function hostActionsBlocked(): boolean {
-  return busy || !connected || settingsSaving || settingsEdits.pending;
+  return (
+    busy ||
+    !connected ||
+    settingsSaving ||
+    settingsEdits.pending ||
+    (!!game && questionTimeoutDue(game.state, api.now()))
+  );
 }
 function resetSettingsEdits(saveBeforeLeaving = false) {
   if (settingsTimer !== undefined) clearTimeout(settingsTimer);
@@ -642,9 +659,15 @@ function startRoomWatch() {
       if (initial && connected && canEditGameSettings() && settingsEdits.pending) void flushSettings();
       if (game && event) {
         if (event.kind === 'buzz' && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
+        if (
+          event.kind === 'question-timeout' &&
+          game.settings.countdownSoundEffects !== false &&
+          (role === 'host' || role === 'display')
+        )
+          playGameSound(activeAudio(), event.kind);
         if (role === 'display') {
           if (game.settings.displayAnimations !== false) showDisplayEffect(app, event, ranks);
-          if (game.settings.gameSoundEffects !== false && event.kind !== 'buzz')
+          if (game.settings.gameSoundEffects !== false && event.kind !== 'buzz' && event.kind !== 'question-timeout')
             playGameSound(activeAudio(), event.kind);
         }
       }
@@ -859,6 +882,8 @@ function settings(g: Game) {
   const correct = settingsEdits.value('correctPoints', String(s.correctPoints));
   const incorrect = settingsEdits.value('incorrectPoints', String(s.incorrectPoints));
   const countdown = Number(settingsEdits.value('answerTimeSeconds', String(s.answerTimeSeconds ?? 0)));
+  const questionEnabled = settingsEdits.value('questionTimerEnabled', s.questionTimerEnabled ?? false) === true;
+  const questionLimit = settingsEdits.value('questionTimeLimitSeconds', String(s.questionTimeLimitSeconds ?? 0));
   return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode" ${disabled(locked || busy)}><option value="teams" ${selected(mode === 'teams')}>Teams</option><option value="individual" ${selected(mode === 'individual')}>Individual</option></select>${locked ? '<small>Game mode is locked after the quiz starts.</small>' : ''}</label><div class="setting-points"><label>Correct answer points<input name="correctPoints" ${disabled(busy)} type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" ${disabled(busy)} type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds" ${disabled(busy)}><option value="0" ${selected(countdown === 0)}>Off</option>${Array.from(
     { length: 13 },
     (_, i) => i + 3,
@@ -866,7 +891,7 @@ function settings(g: Game) {
     .map((seconds) => `<option value="${seconds}" ${selected(countdown === seconds)}>${seconds} seconds</option>`)
     .join(
       '',
-    )}</select><small>Changes apply to the next buzz, not a countdown already in progress. The host still decides the answer.</small></label>${(
+    )}</select><small>Changes apply to the next buzz, not a countdown already in progress. The host still decides the answer.</small></label><label class="check-row"><input name="questionTimerEnabled" type="checkbox" ${disabled(busy)} ${checked(questionEnabled)}><span>Enable question timer</span></label><label>Maximum question time (seconds)<input name="questionTimeLimitSeconds" type="number" min="0" max="${maxQuestionLimitSeconds}" step="1" value="${esc(questionLimit)}" aria-invalid="${settingsEdits.invalid('questionTimeLimitSeconds')}" ${disabled(busy)} required><small>When the question timer is enabled: 0 = stopwatch, ${minQuestionLimitSeconds}–${maxQuestionLimitSeconds} = countdown. Changes apply to the next question or a restart.</small></label>${(
     [
       ['eliminateOnIncorrect', 'Eliminate on incorrect answer'],
       ['skipFinalBuzz', 'Skip final competitor’s buzz'],
@@ -930,15 +955,31 @@ function answerTimer(g: Game) {
   return `<div class="answer-timer ${seconds <= 3 ? 'urgent' : ''}" data-answer-timer role="timer"><span data-answer-label>${g.state.phase === 'paused' ? 'Timer paused' : seconds === 0 ? 'Time is up' : 'Time to answer'}</span><strong data-answer-seconds>${seconds}s</strong><progress aria-label="Answer time remaining" max="${buzzAnswerDurationMs(g.state, g.settings)}" value="${remaining}"></progress></div>`;
 }
 function questionClock(g: Game) {
-  const elapsed = questionElapsedMs(g.state, api.now());
+  const time = api.now(),
+    elapsed = questionElapsedMs(g.state, time);
   if (elapsed === undefined) return '';
-  const running = connected && questionClockRunning(g.state);
-  const status = !connected ? 'Syncing' : questionResolved(g.state) ? 'Complete' : running ? 'Running' : 'Paused';
-  return `<div class="question-clock ${running ? 'running' : ''}" role="timer" aria-label="Question time" aria-live="off"><div><span>Question time</span><small>${status}</small></div><strong data-question-time>${formatQuestionTime(elapsed)}</strong></div>`;
+  const remaining = questionRemainingMs(g.state, time);
+  const running = connected && questionClockRunning(g.state) && remaining !== 0;
+  const urgent = remaining !== undefined && remaining <= questionWarningMs;
+  const status = !connected
+    ? 'Syncing'
+    : g.state.questionTimedOut || questionTimeoutDue(g.state, time)
+      ? 'Time is up'
+      : questionResolved(g.state)
+        ? 'Complete'
+        : running
+          ? 'Running'
+          : 'Paused';
+  const label = remaining === undefined ? 'Question time' : 'Question time remaining';
+  return `<div class="question-clock ${running ? 'running' : ''} ${urgent ? 'urgent' : ''}" data-question-clock role="timer" aria-label="${label}" aria-live="off"><div><span>${label}</span><small data-question-status>${status}</small></div><strong data-question-time>${questionClockText(g.state, time)}</strong></div>`;
 }
 function stage(g: Game, host = false) {
   const s = g.state,
     b = s.buzz;
+  if (s.questionTimedOut || (connected && questionTimeoutDue(s, api.now()))) {
+    const committed = s.questionTimedOut === true;
+    return `<section class="stage stage-judged stage-incorrect"><span class="eyebrow">QUESTION ${s.question}</span>${questionClock(g)}<h1>Time’s up!</h1><p class="judgement-result">${committed ? 'All remaining competitors eliminated' : 'Buzzers closed · resolving question'}</p><p>${committed ? (host ? 'Read the next question, then open the buzzers.' : 'Waiting for the next question') : 'Waiting for the host to confirm the timeout.'}</p>${host && committed ? `<div class="decision">${btn('Next question →', 'next', 'primary', hostActionsBlocked())}</div>` : ''}</section>`;
+  }
   if (s.phase === 'judged' && s.judgement) {
     const correct = s.judgement.result === 'correct',
       resolved = questionResolved(s);
@@ -1003,7 +1044,7 @@ function playerView(g: Game) {
   let label = 'WAITING',
     description = 'Waiting for the host to start.',
     style = 'waiting';
-  const ready = connected && !busy && canBuzz(s, uid, p, g.settings);
+  const ready = connected && !busy && canBuzz(s, uid, p, g.settings, api.now());
   if (!connected) {
     const status = recovery.status(Date.now());
     label = status === 'lost' ? 'OFFLINE' : status === 'syncing' ? 'SYNCING' : 'RECONNECTING';
@@ -1012,6 +1053,10 @@ function playerView(g: Game) {
   } else if (s.phase === 'paused') {
     label = 'PAUSED';
     description = 'Waiting for the host to resume.';
+  } else if (questionTimeoutDue(s, api.now())) {
+    label = 'TIME’S UP';
+    description = 'The question time has expired. Waiting for the next question.';
+    style = 'eliminated';
   } else if (cid && s.excluded?.[cid]) {
     label = 'ELIMINATED';
     description = 'You can try again on the next question.';
@@ -1077,7 +1122,7 @@ function questionTimingResults(g: Game) {
   if (!stats.questions.length) return '';
   const who = (q: QuestionTiming | undefined) =>
     q ? `Question ${q.question}${q.competitorName ? ' · ' + q.competitorName : ''}` : 'No timed correct answers';
-  const labels = { correct: 'Correct', unanswered: 'Unanswered', skipped: 'Skipped' };
+  const labels = { correct: 'Correct', unanswered: 'Unanswered', skipped: 'Skipped', 'timed-out': 'Timed out' };
   return `<section class="question-timing-results"><h2>Question timings</h2><div class="metric-grid"><section class="panel metric"><span>Fastest correct answer</span><strong>${formatQuestionTime(stats.fastest?.elapsedMs)}</strong><p>${esc(who(stats.fastest))}</p></section><section class="panel metric"><span>Slowest correct answer</span><strong>${formatQuestionTime(stats.slowest?.elapsedMs)}</strong><p>${esc(who(stats.slowest))}</p></section><section class="panel metric"><span>Average correct answer time</span><strong>${formatQuestionTime(stats.averageCorrectMs)}</strong><p>Correctly answered questions</p></section></div><section class="panel"><div class="section-heading"><h2>Time by question</h2><span class="muted">Average: ${formatQuestionTime(stats.averageQuestionMs)}</span></div><p class="muted timing-hint">Only time with buzzers open is counted.</p><div class="table-scroll"><table><thead><tr><th>Question</th><th>Result</th><th>Answered by</th><th>Time</th></tr></thead><tbody>${stats.questions.map((q) => `<tr><td>${q.question}</td><td>${labels[q.outcome]}</td><td>${esc(q.competitorName ?? '—')}</td><td class="question-time-cell">${formatQuestionTime(q.elapsedMs)}</td></tr>`).join('')}</tbody></table></div></section></section>`;
 }
 function results(g: Game, host: boolean) {
@@ -1626,6 +1671,64 @@ function playCountdownCue(remaining: number) {
     gain.disconnect();
   };
 }
+// The host commits a single timeout transaction. Generation and server-side buzz
+// validation settle races with the last accepted buzz, even across host tabs.
+function resolveQuestionTimeout(g: Game, key: string) {
+  if (role !== 'host' || g.owner !== uid || busy || !connected) return;
+  const existing = questionTimeoutAttempt;
+  if (existing?.key === key && (existing.pending || Date.now() < existing.retryAt)) return;
+  const attempt = { key, pending: true, retryAt: 0 };
+  questionTimeoutAttempt = attempt;
+  void api
+    .hostAction(id, g, 'question-timeout')
+    .catch(() => {
+      /* A last-second buzz, clock offset or disconnect can win. Retry on a fresh snapshot. */
+    })
+    .finally(() => {
+      attempt.pending = false;
+      attempt.retryAt = Date.now() + 500;
+    });
+}
+function tickQuestionClock() {
+  const g = game,
+    time = api.now();
+  if (!g || !connected || !questionClockRunning(g.state) || g.expiresAt <= time) {
+    questionCountdownCues.reset();
+    shownExpiredQuestion = '';
+    return;
+  }
+  const remaining = questionRemainingMs(g.state, time);
+  const key = routeEpoch + ':' + id + ':' + g.state.generation;
+  if (questionTimeoutDue(g.state, time)) {
+    questionCountdownCues.reset();
+    if (shownExpiredQuestion !== key) {
+      shownExpiredQuestion = key;
+      if (role === 'host' || role === 'display' || role === 'player') render();
+    }
+    resolveQuestionTimeout(g, key);
+    return;
+  }
+  if (shownExpiredQuestion === key) {
+    shownExpiredQuestion = '';
+    render();
+  }
+  const clock = app.querySelector<HTMLElement>('[data-question-clock]');
+  if (clock) {
+    const value = clock.querySelector<HTMLElement>('[data-question-time]');
+    const text = questionClockText(g.state, time);
+    if (value && value.textContent !== text) value.textContent = text;
+    clock.classList.toggle('urgent', remaining !== undefined && remaining <= questionWarningMs);
+  }
+  if (
+    (role === 'host' || role === 'display') &&
+    effectsBaseline &&
+    remaining !== undefined &&
+    remaining <= questionWarningMs
+  ) {
+    const cue = questionCountdownCues.update(key, remaining);
+    if (cue === 'tick' && g.settings.countdownSoundEffects !== false) playCountdownCue(remaining);
+  } else questionCountdownCues.reset();
+}
 function tickAnswerTimer() {
   const g = game;
   if (!g) {
@@ -1634,13 +1737,6 @@ function tickAnswerTimer() {
   }
   const time = api.now(),
     remaining = answerRemainingMs(g.state, g.settings, time);
-  if (connected && questionClockRunning(g.state)) {
-    const clock = app.querySelector<HTMLElement>('[data-question-time]');
-    if (clock) {
-      const value = formatQuestionTime(questionElapsedMs(g.state, time));
-      if (clock.textContent !== value) clock.textContent = value;
-    }
-  }
   if (remaining === undefined) {
     countdownCues.reset();
     return;
@@ -1674,7 +1770,10 @@ function tickAnswerTimer() {
     if (role === 'display' && g.settings.displayAnimations !== false) showDisplayEffect(app, { kind: 'timeout' });
   } else if (cue === 'tick' && g.settings.countdownSoundEffects !== false) playCountdownCue(remaining);
 }
-setInterval(tickAnswerTimer, 100);
+setInterval(() => {
+  tickQuestionClock();
+  tickAnswerTimer();
+}, 100);
 setInterval(() => {
   if (role === 'display-pair' && !pairExpired && pairExpiresAt && api.now() >= pairExpiresAt) {
     pairExpired = true;

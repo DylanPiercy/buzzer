@@ -102,3 +102,15 @@ describe('countdown cues', () => {
     expect(cues.update('3', 0)).toBe('timeout');
   });
 });
+
+it('emits the question timeout effect only on a newly accepted timeout', () => {
+  const g = fixture();
+  g.settings.questionTimerEnabled = true;
+  g.settings.questionTimeLimitSeconds = 10;
+  g.state = transition(g.state, 'start', g, 1000);
+  const before = g.state;
+  g.state = transition(g.state, 'question-timeout', g, 11000);
+  expect(gameEffect(before, g.state)).toEqual({ kind: 'question-timeout' });
+  expect(gameEffect(undefined, g.state)).toBeUndefined();
+  expect(gameEffect(g.state, structuredClone(g.state))).toBeUndefined();
+});

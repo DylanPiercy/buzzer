@@ -3,6 +3,7 @@ import {
   resumeQuestionClock,
   recordQuestionTiming,
   clearQuestionTiming,
+  questionTimeoutDue,
   type QuestionClock,
   type QuestionTiming,
 } from './question-clock';
@@ -16,6 +17,8 @@ export interface Settings {
   incorrectPoints: number;
   eliminateOnIncorrect?: boolean;
   answerTimeSeconds?: number;
+  questionTimerEnabled?: boolean;
+  questionTimeLimitSeconds?: number;
   skipFinalBuzz: boolean;
   midGameJoin: boolean;
   sound: boolean;
@@ -69,6 +72,7 @@ export interface StateCore {
   pausedAnswerMs?: number;
   activityAt?: number;
   questionClock?: QuestionClock;
+  questionTimedOut?: true;
   questionTimes?: Record<string, QuestionTiming>;
   judgement?: { competitorId: string; result: 'correct' | 'incorrect' };
 }
@@ -95,13 +99,26 @@ export interface Game {
   displays?: Record<string, DisplayConnection>;
 }
 export type Action =
-  'start' | 'correct' | 'incorrect' | 'dismiss' | 'reopen' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
+  | 'start'
+  | 'correct'
+  | 'incorrect'
+  | 'dismiss'
+  | 'reopen'
+  | 'next'
+  | 'restart'
+  | 'pause'
+  | 'resume'
+  | 'end'
+  | 'undo'
+  | 'question-timeout';
 export const defaults: Settings = {
   mode: 'teams',
   correctPoints: 1,
   incorrectPoints: 0,
   eliminateOnIncorrect: true,
   answerTimeSeconds: 0,
+  questionTimerEnabled: false,
+  questionTimeLimitSeconds: 0,
   skipFinalBuzz: true,
   midGameJoin: false,
   sound: true,
@@ -165,12 +182,18 @@ export function eligible(state: StateCore): string[] {
 export function questionResolved(state: StateCore): boolean {
   return (
     state.phase === 'judged' &&
-    !!state.judgement &&
-    (state.judgement.result === 'correct' || eligible(state).length === 0)
+    (state.questionTimedOut === true ||
+      (!!state.judgement && (state.judgement.result === 'correct' || eligible(state).length === 0)))
   );
 }
-export function canBuzz(state: GameState, uid: string, player: Player | undefined, settings: Settings): boolean {
-  if (!player || state.phase !== 'open' || state.buzz) return false;
+export function canBuzz(
+  state: GameState,
+  uid: string,
+  player: Player | undefined,
+  settings: Settings,
+  now = Date.now(),
+): boolean {
+  if (!player || state.phase !== 'open' || state.buzz || questionTimeoutDue(state, now)) return false;
   const id = competitorId(uid, player, settings);
   return !!id && eligible(state).includes(id);
 }
@@ -180,7 +203,7 @@ const core = (state: GameState): StateCore => {
 };
 const signature = (buzz?: Buzz) => (buzz ? `${buzz.playerId}:${buzz.generation}` : undefined);
 export function canUndo(state: GameState): boolean {
-  return !!state.undo && signature(state.buzz) === state.undo.expectedBuzz;
+  return state.questionTimedOut !== true && !!state.undo && signature(state.buzz) === state.undo.expectedBuzz;
 }
 export function answerDurationMs(settings: Settings): number {
   const seconds = settings.answerTimeSeconds ?? 0;
@@ -210,6 +233,7 @@ function configureOpen(state: StateCore, settings: Settings) {
   delete state.resumePhase;
   delete state.pausedAnswerMs;
   delete state.judgement;
+  delete state.questionTimedOut;
   const remaining = eligible(state);
   if (settings.skipFinalBuzz && remaining.length === 1) {
     state.phase = 'final';
@@ -219,7 +243,7 @@ function configureOpen(state: StateCore, settings: Settings) {
 function nextQuestion(state: StateCore, game: Game) {
   if (!questionResolved(state)) state.completed++;
   state.question++;
-  clearQuestionTiming(state);
+  clearQuestionTiming(state, game.settings);
   state.competitors = roster(game.players, game.teams, game.settings);
   delete state.excluded;
   configureOpen(state, game.settings);
@@ -266,13 +290,21 @@ export function transition(current: GameState, action: Action, game: Game, time 
   freezeQuestionClock(previous, time);
   const state = structuredClone(previous);
   const active = state.phase === 'open' || state.phase === 'final';
-  if (action === 'start') {
+  if (action === 'question-timeout') {
+    if (!questionTimeoutDue(current, time)) throw new Error('The question time has not expired.');
+    state.phase = 'judged';
+    state.questionTimedOut = true;
+    state.excluded = Object.fromEntries(Object.keys(state.competitors ?? {}).map((id) => [id, true]));
+    delete state.judgement;
+    state.completed++;
+    recordQuestionTiming(state, 'timed-out');
+  } else if (action === 'start') {
     if (state.phase !== 'lobby') throw new Error('Game already started.');
     const competitors = roster(game.players, game.teams, game.settings);
     if (Object.keys(competitors).length < 2) throw new Error('At least two competing players or teams are required.');
     state.question = 1;
     state.competitors = competitors;
-    clearQuestionTiming(state);
+    clearQuestionTiming(state, game.settings);
     configureOpen(state, game.settings);
   } else if (action === 'correct' || action === 'incorrect' || action === 'dismiss') {
     if (!active || (!state.buzz && state.phase !== 'final')) throw new Error('No answer is pending.');
@@ -312,7 +344,7 @@ export function transition(current: GameState, action: Action, game: Game, time 
       nextQuestion(state, game);
     } else {
       if (questionResolved(state)) state.completed--;
-      clearQuestionTiming(state);
+      clearQuestionTiming(state, game.settings);
       state.attempts = Object.fromEntries(
         Object.entries(state.attempts ?? {}).filter(([, a]) => a.question !== state.question),
       );
@@ -349,6 +381,7 @@ export function transition(current: GameState, action: Action, game: Game, time 
     delete state.resumePhase;
     delete state.pausedAnswerMs;
     delete state.judgement;
+    delete state.questionTimedOut;
   }
   resumeQuestionClock(state, time);
   state.generation = current.generation + 1;

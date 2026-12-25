@@ -1,4 +1,5 @@
 import type { Settings } from './game';
+import { minQuestionLimitSeconds, maxQuestionLimitSeconds } from './question-clock';
 
 export type SettingKey = keyof Settings;
 export type SettingRaw = string | boolean;
@@ -8,6 +9,8 @@ const keys: SettingKey[] = [
   'incorrectPoints',
   'eliminateOnIncorrect',
   'answerTimeSeconds',
+  'questionTimerEnabled',
+  'questionTimeLimitSeconds',
   'skipFinalBuzz',
   'midGameJoin',
   'sound',
@@ -21,12 +24,19 @@ export function isSettingKey(key: string): key is SettingKey {
 
 function parse(key: SettingKey, raw: SettingRaw): string | number | boolean | undefined {
   if (key === 'mode') return raw === 'individual' || raw === 'teams' ? raw : undefined;
-  if (key === 'correctPoints' || key === 'incorrectPoints' || key === 'answerTimeSeconds') {
+  if (
+    key === 'correctPoints' ||
+    key === 'incorrectPoints' ||
+    key === 'answerTimeSeconds' ||
+    key === 'questionTimeLimitSeconds'
+  ) {
     if (typeof raw !== 'string' || !raw.trim()) return undefined;
     const n = Number(raw);
     if (!Number.isInteger(n)) return undefined;
     if (key === 'correctPoints') return n >= 0 && n <= 100 ? n : undefined;
     if (key === 'incorrectPoints') return n >= -100 && n <= 0 ? n : undefined;
+    if (key === 'questionTimeLimitSeconds')
+      return n === 0 || (n >= minQuestionLimitSeconds && n <= maxQuestionLimitSeconds) ? n : undefined;
     return n === 0 || (n >= 3 && n <= 15) ? n : undefined;
   }
   return typeof raw === 'boolean' ? raw : undefined;
@@ -64,6 +74,8 @@ export class SettingsEdits {
     }
     if (this.invalid('correctPoints')) return 'Correct answer points must be a whole number between 0 and 100.';
     if (this.invalid('answerTimeSeconds')) return 'Answer countdown must be off or between 3 and 15 seconds.';
+    if (this.invalid('questionTimeLimitSeconds'))
+      return 'Question time limit must be 0 (stopwatch) or a whole number between 10 and 120 seconds.';
     if (this.hasInvalid) return 'Check the invalid game setting.';
     return undefined;
   }

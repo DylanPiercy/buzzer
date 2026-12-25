@@ -1833,6 +1833,11 @@ body.dialog-open {
   color: var(--danger);
 }
 
+.question-clock.urgent {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .display-container .question-clock {
   min-width: min(100%, 320px);
   padding: 12px 18px;

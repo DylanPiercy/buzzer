@@ -86,7 +86,7 @@ function horn(ctx: AudioContext, at: number, final: boolean) {
 export function playGameSound(ctx: AudioContext | undefined, kind: GameEffect['kind']) {
   if (!ctx || ctx.state !== 'running') return;
   const at = ctx.currentTime + 0.01;
-  if (kind === 'timeout') {
+  if (kind === 'timeout' || kind === 'question-timeout') {
     // Cartoon bomb: sharp transient, falling bass and a short rumble.
     noise(ctx, at, 0.17, 0.42, 1800, 'lowpass');
     noise(ctx, at + 0.025, 0.85, 0.42, 250, 'lowpass');

@@ -1,7 +1,7 @@
 import { eligible, type GameState } from './game';
 
 export type GameEffect =
-  | { kind: 'start' | 'end' | 'timeout' }
+  | { kind: 'start' | 'end' | 'timeout' | 'question-timeout' }
   | { kind: 'buzz'; competitorId: string }
   | { kind: 'correct' | 'incorrect' | 'all-incorrect'; competitorId: string; points: number }
   | { kind: 'reopened'; final: boolean };
@@ -25,6 +25,8 @@ export function gameEffect(previous: GameState | undefined, next: GameState): Ga
   if (next.generation !== previous.generation + 1 || !next.undo) return;
   if (previous.phase === 'lobby' && next.phase === 'open') return { kind: 'start' };
   if (previous.phase !== 'ended' && next.phase === 'ended') return { kind: 'end' };
+  if (previous.questionTimedOut !== true && next.phase === 'judged' && next.questionTimedOut === true)
+    return { kind: 'question-timeout' };
   const key = String(previous.generation).padStart(10, '0');
   const attempt = next.attempts?.[key];
   if (

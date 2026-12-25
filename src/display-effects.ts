@@ -106,6 +106,11 @@ export function showDisplayEffect(app: HTMLElement, event: GameEffect, oldRanks 
     animate(stage, shake, 460);
     pulse(card, 'var(--danger)');
     animate(stage?.querySelector('.judgement-result'), grow, 470);
+  } else if (event.kind === 'question-timeout') {
+    label = 'Question time’s up!';
+    pulse(stage, 'var(--danger)');
+    pulse(app.querySelector('[data-question-clock]'), 'var(--danger)');
+    animate(app.querySelector('[data-question-time]'), grow, 450);
   } else if (event.kind === 'timeout') {
     label = 'Time’s up!';
     pulse(app.querySelector('[data-answer-timer]'), 'var(--danger)');

@@ -82,3 +82,21 @@ describe('lobby setting autosave', () => {
     expect(edits.value('eliminateOnIncorrect', true)).toBe(false);
   });
 });
+
+it('autosaves the independent question timer and validates the optional maximum', () => {
+  const edits = new SettingsEdits();
+  expect(isSettingKey('questionTimerEnabled')).toBe(true);
+  expect(isSettingKey('questionTimeLimitSeconds')).toBe(true);
+  edits.edit('questionTimerEnabled', true);
+  for (const value of ['0', '10', '60', '120']) {
+    edits.edit('questionTimeLimitSeconds', value);
+    expect(edits.batch().patch).toEqual({ questionTimerEnabled: true, questionTimeLimitSeconds: Number(value) });
+    expect(edits.validationMessage).toBeUndefined();
+  }
+  for (const value of ['', '9', '121', '-1', '10.5']) {
+    edits.edit('questionTimeLimitSeconds', value);
+    expect(edits.hasInvalid).toBe(true);
+    expect(edits.batch().patch).toEqual({ questionTimerEnabled: true });
+    expect(edits.validationMessage).toContain('10 and 120');
+  }
+});

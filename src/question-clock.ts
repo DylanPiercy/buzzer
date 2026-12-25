@@ -1,13 +1,19 @@
-import type { StateCore } from './game';
+import type { Settings, StateCore } from './game';
+
+export const minQuestionLimitSeconds = 10;
+export const maxQuestionLimitSeconds = 120;
+export const questionWarningMs = 5000;
 
 export interface QuestionClock {
   elapsedMs: number;
   openedAt?: number;
+  // Snapshot the limit for this question; settings edits apply to the next question or restart.
+  limitMs?: number;
 }
 export interface QuestionTiming {
   question: number;
   elapsedMs: number;
-  outcome: 'correct' | 'unanswered' | 'skipped';
+  outcome: 'correct' | 'unanswered' | 'skipped' | 'timed-out';
   competitorName?: string;
 }
 
@@ -20,15 +26,45 @@ export function questionElapsedMs(state: StateCore, now: number): number | undef
   // timestamp. Never invent a response time for that question.
   const end = state.buzz ? state.buzz.acceptedAt : now;
   if (end === undefined) return undefined;
-  return clock.elapsedMs + Math.max(0, end - clock.openedAt);
+  const elapsed = clock.elapsedMs + Math.max(0, end - clock.openedAt);
+  return clock.limitMs === undefined ? elapsed : Math.min(clock.limitMs, elapsed);
 }
 export function questionClockRunning(state: StateCore): boolean {
   return state.phase === 'open' && !state.buzz && state.questionClock?.openedAt !== undefined;
 }
+export function questionLimitMs(settings: Settings): number | undefined {
+  const seconds = settings.questionTimeLimitSeconds ?? 0;
+  if (
+    !settings.questionTimerEnabled ||
+    !Number.isInteger(seconds) ||
+    seconds < minQuestionLimitSeconds ||
+    seconds > maxQuestionLimitSeconds
+  )
+    return undefined;
+  return seconds * 1000;
+}
+export function questionRemainingMs(state: StateCore, now: number): number | undefined {
+  const limit = state.questionClock?.limitMs;
+  const elapsed = questionElapsedMs(state, now);
+  return limit === undefined || elapsed === undefined ? undefined : Math.max(0, limit - elapsed);
+}
+export function questionTimeoutDue(state: StateCore, now: number): boolean {
+  return questionClockRunning(state) && questionRemainingMs(state, now) === 0;
+}
+export function questionClockText(state: StateCore, now: number): string {
+  const remaining = questionRemainingMs(state, now);
+  // Round a running countdown up so it never displays zero before expiry.
+  return remaining === undefined
+    ? formatQuestionTime(questionElapsedMs(state, now))
+    : formatQuestionTime(Math.ceil(remaining / 100) * 100);
+}
 export function freezeQuestionClock(state: StateCore, now: number): void {
   const elapsed = questionElapsedMs(state, now);
   if (elapsed === undefined) delete state.questionClock;
-  else state.questionClock = { elapsedMs: elapsed };
+  else {
+    const limitMs = state.questionClock?.limitMs;
+    state.questionClock = { elapsedMs: elapsed, ...(limitMs === undefined ? {} : { limitMs }) };
+  }
 }
 export function resumeQuestionClock(state: StateCore, now: number): void {
   if (state.questionClock && state.phase === 'open' && !state.buzz) state.questionClock.openedAt = now;
@@ -50,9 +86,14 @@ export function recordQuestionTiming(
     },
   };
 }
-export function clearQuestionTiming(state: StateCore): void {
+export function clearQuestionTiming(state: StateCore, settings: Settings): void {
   if (state.questionTimes) delete state.questionTimes[`q${state.question}`];
-  state.questionClock = { elapsedMs: 0 };
+  if (!settings.questionTimerEnabled) {
+    delete state.questionClock;
+    return;
+  }
+  const limitMs = questionLimitMs(settings);
+  state.questionClock = { elapsedMs: 0, ...(limitMs === undefined ? {} : { limitMs }) };
 }
 export function timingStatistics(state: StateCore) {
   const questions = Object.values(state.questionTimes ?? {}).sort((a, b) => a.question - b.question);

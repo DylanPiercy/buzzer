@@ -1,5 +1,6 @@
 import { randomId } from './id';
 import { timeoutReason } from './game-timeout';
+import { questionTimeoutDue } from './question-clock';
 import type { DisplayConnection } from './display-presence';
 import {
   hasGuest,
@@ -632,7 +633,7 @@ export async function movePlayer(
 }
 export async function buzz(id: string, game: Game, uid: string, retrySettingsChange = true): Promise<boolean> {
   const player = game.players?.[uid];
-  if (!canBuzz(game.state, uid, player, game.settings)) return false;
+  if (!canBuzz(game.state, uid, player, game.settings, now())) return false;
   const duration = answerDurationMs(game.settings);
   const value = {
     playerId: uid,
@@ -678,7 +679,8 @@ export async function hostAction(id: string, game: Game, action: Action) {
         return undefined;
       const time = now();
       try {
-        const next = transition(current, action, game, time);
+        // Once the open window has expired, settle it before a late manual action.
+        const next = transition(current, questionTimeoutDue(current, time) ? 'question-timeout' : action, game, time);
         // Opening timestamps are set by Firebase at commit, not by the host device.
         return {
           ...next,

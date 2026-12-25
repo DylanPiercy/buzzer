@@ -1196,3 +1196,80 @@ describe('question clock access', () => {
     });
   });
 });
+
+describe('question countdown permissions and deadlines', () => {
+  it('only lets the host save valid question timer preferences, including during play', async () => {
+    await seed();
+    const host = ref(db('host'), path + '/settings');
+    await assertSucceeds(update(host, { questionTimerEnabled: true, questionTimeLimitSeconds: 60 }));
+    for (const value of [0, 10, 120])
+      await assertSucceeds(set(ref(db('host'), path + '/settings/questionTimeLimitSeconds'), value));
+    for (const value of [9, 121, -1, 10.5, '60'])
+      await assertFails(set(ref(db('host'), path + '/settings/questionTimeLimitSeconds'), value));
+    await assertFails(set(ref(db('host'), path + '/settings/questionTimerEnabled'), 'true'));
+    await assertFails(set(ref(db('a'), path + '/settings/questionTimerEnabled'), false));
+    await assertFails(set(ref(db('viewer'), path + '/settings/questionTimeLimitSeconds'), 30));
+  });
+  it('rejects early auto-elimination and late buzzes, accepts server-expired questions and allows the next question', async () => {
+    await seed();
+    const host = db('host'),
+      stateRef = ref(host, path + '/state');
+    const read = async () => (await get(ref(host, path))).val() as Game;
+    await assertSucceeds(
+      update(ref(host, path + '/settings'), { questionTimerEnabled: true, questionTimeLimitSeconds: 10 }),
+    );
+    const setup = await read();
+    const open = transition(setup.state, 'restart', setup);
+    await assertSucceeds(
+      set(stateRef, { ...open, questionClock: { ...open.questionClock!, openedAt: serverTimestamp() } }),
+    );
+    let current = await read();
+    const early = transition(
+      current.state,
+      'question-timeout',
+      current,
+      current.state.questionClock!.openedAt! + 10001,
+    );
+    await assertFails(set(stateRef, early));
+    // Age the server's stored open window instead of sleeping for the countdown.
+    await assertSucceeds(set(ref(host, path + '/state/questionClock/openedAt'), Date.now() - 11000));
+    current = await read();
+    const buzz = {
+      playerId: 'a',
+      competitorId: 'red',
+      generation: current.state.generation,
+      acceptedAt: serverTimestamp(),
+    };
+    await assertFails(set(ref(db('a'), path + '/state/buzz'), buzz));
+    const expired = transition(current.state, 'question-timeout', current);
+    await assertFails(set(ref(db('a'), path + '/state'), expired));
+    await assertSucceeds(set(stateRef, expired));
+    const judged = await read();
+    expect(judged.state.questionTimedOut).toBe(true);
+    expect(judged.state.excluded).toEqual({ red: true, blue: true });
+    expect(judged.state.questionTimes?.q1).toMatchObject({ outcome: 'timed-out', elapsedMs: 10000 });
+    expect(judged.state.completed).toBe(1);
+    const next = transition(judged.state, 'next', judged);
+    await assertSucceeds(
+      set(stateRef, { ...next, questionClock: { ...next.questionClock!, openedAt: serverTimestamp() } }),
+    );
+    current = await read();
+    // Undoing Next question may return to the resolved timeout result.
+    await assertSucceeds(set(stateRef, transition(current.state, 'undo', current)));
+    expect((await read()).state.questionTimedOut).toBe(true);
+  });
+  it('accepts an on-time timestamped buzz but rejects legacy untimestamped buzzes in a limited question', async () => {
+    const g = await seed();
+    const host = db('host'),
+      stateRef = ref(host, path + '/state');
+    const fresh = { ...g.state, questionClock: { elapsedMs: 0, limitMs: 120000, openedAt: serverTimestamp() } };
+    await assertSucceeds(set(stateRef, fresh));
+    const buzz = { playerId: 'a', competitorId: 'red', generation: g.state.generation };
+    await assertFails(set(ref(db('a'), path + '/state/buzz'), buzz));
+    await assertSucceeds(set(ref(db('a'), path + '/state/buzz'), { ...buzz, acceptedAt: serverTimestamp() }));
+    const current = (await get(ref(host, path))).val() as Game;
+    const answer = transition(current.state, 'correct', current, Date.now() + 130000);
+    await assertSucceeds(set(stateRef, answer));
+    expect((await get(ref(host, path + '/state/questionTimes/q1'))).val()).toMatchObject({ outcome: 'correct' });
+  });
+});

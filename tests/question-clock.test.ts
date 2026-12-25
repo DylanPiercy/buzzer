@@ -1,6 +1,25 @@
 import { describe, it, expect } from 'vitest';
-import { defaults, initialState, transition, type Action, type Game } from '../src/game';
-import { questionElapsedMs, questionClockRunning, timingStatistics, formatQuestionTime } from '../src/question-clock';
+import {
+  defaults,
+  initialState,
+  transition,
+  canBuzz,
+  canUndo,
+  eligible,
+  questionResolved,
+  statistics,
+  type Action,
+  type Game,
+} from '../src/game';
+import {
+  questionElapsedMs,
+  questionClockRunning,
+  timingStatistics,
+  formatQuestionTime,
+  questionRemainingMs,
+  questionTimeoutDue,
+  questionClockText,
+} from '../src/question-clock';
 import { finalTimeoutResults, inactivityMs } from '../src/game-timeout';
 
 const t = 1_000_000;
@@ -9,7 +28,7 @@ const fixture = (teams = false): Game => ({
   code: '123456',
   createdAt: t,
   expiresAt: t + 48 * 60 * 60 * 1000,
-  settings: { ...defaults, mode: teams ? 'teams' : 'individual' },
+  settings: { ...defaults, questionTimerEnabled: true, mode: teams ? 'teams' : 'individual' },
   players: {
     a: { name: 'Alice', teamId: 'red', joinedAt: t },
     b: { name: 'Bob', teamId: 'blue', joinedAt: t },
@@ -222,5 +241,123 @@ describe('question stopwatch', () => {
     expect(formatQuestionTime(65200)).toBe('1:05.2');
     expect(formatQuestionTime(0)).toBe('0:00.0');
     expect(formatQuestionTime(undefined)).toBe('—');
+  });
+});
+
+describe('optional question countdown', () => {
+  const timed = (teams = false, limit = 10) => {
+    const g = fixture(teams);
+    g.settings.questionTimeLimitSeconds = limit;
+    return g;
+  };
+  it('defaults to disabled, including legacy settings and a saved limit while disabled', () => {
+    expect(defaults.questionTimerEnabled).toBe(false);
+    expect(defaults.questionTimeLimitSeconds).toBe(0);
+    const g = timed();
+    g.settings.questionTimerEnabled = false;
+    act(g, 'start', 0);
+    expect(g.state.questionClock).toBeUndefined();
+    expect(questionRemainingMs(g.state, t + 20000)).toBeUndefined();
+    expect(canBuzz(g.state, 'a', g.players!.a, g.settings, t + 20000)).toBe(true);
+    act(g, 'next', 20000);
+    expect(g.state.questionTimes).toBeUndefined();
+    delete g.settings.questionTimerEnabled;
+    act(g, 'restart', 21000);
+    expect(g.state.questionClock).toBeUndefined();
+  });
+  it('counts down from the selected limit without showing zero early, and does not change during the question', () => {
+    const g = timed(false, 60);
+    act(g, 'start', 0);
+    expect(questionRemainingMs(g.state, t)).toBe(60000);
+    expect(questionClockText(g.state, t)).toBe('1:00.0');
+    expect(questionClockText(g.state, t + 59999)).toBe('0:00.1');
+    expect(questionTimeoutDue(g.state, t + 59999)).toBe(false);
+    expect(questionTimeoutDue(g.state, t + 60000)).toBe(true);
+    g.settings.questionTimeLimitSeconds = 120;
+    expect(questionRemainingMs(g.state, t + 5000)).toBe(55000);
+    act(g, 'restart', 7000);
+    expect(questionRemainingMs(g.state, t + 7000)).toBe(120000);
+    g.settings.questionTimerEnabled = false;
+    act(g, 'next', 8000);
+    expect(g.state.questionClock).toBeUndefined();
+    expect(g.state.questionTimes?.q1.elapsedMs).toBe(1000);
+  });
+  it('pauses during an accepted answer and manual pause, then resumes the remaining open-window time', () => {
+    const g = timed();
+    act(g, 'start', 0);
+    act(g, 'pause', 1000);
+    expect(questionRemainingMs(g.state, t + 100000)).toBe(9000);
+    expect(questionTimeoutDue(g.state, t + 100000)).toBe(false);
+    act(g, 'resume', 20000);
+    buzz(g, 'a', 24000);
+    expect(questionRemainingMs(g.state, t + 50000)).toBe(5000);
+    expect(questionTimeoutDue(g.state, t + 50000)).toBe(false);
+    act(g, 'incorrect', 50000);
+    act(g, 'reopen', 60000);
+    expect(questionRemainingMs(g.state, t + 64999)).toBe(1);
+    expect(questionTimeoutDue(g.state, t + 65000)).toBe(true);
+  });
+  it('eliminates all remaining competitors exactly once, without fabricating answers or penalties', () => {
+    const g = timed(true);
+    g.settings.eliminateOnIncorrect = false;
+    g.settings.incorrectPoints = -5;
+    act(g, 'start', 0);
+    expect(() => transition(g.state, 'question-timeout', g, t + 9999)).toThrow();
+    expect(canBuzz(g.state, 'a', g.players!.a, g.settings, t + 9999)).toBe(true);
+    expect(canBuzz(g.state, 'a', g.players!.a, g.settings, t + 10000)).toBe(false);
+    act(g, 'question-timeout', 18000);
+    expect(g.state.phase).toBe('judged');
+    expect(g.state.questionTimedOut).toBe(true);
+    expect(g.state.completed).toBe(1);
+    expect(g.state.excluded).toEqual({ red: true, blue: true, green: true });
+    expect(eligible(g.state)).toEqual([]);
+    expect(questionResolved(g.state)).toBe(true);
+    expect(questionElapsedMs(g.state, t + 40000)).toBe(10000);
+    expect(g.state.questionTimes?.q1).toEqual({ question: 1, elapsedMs: 10000, outcome: 'timed-out' });
+    expect(statistics(g).every((row) => row.points === 0 && row.incorrect === 0 && row.buzzes === 0)).toBe(true);
+    expect(canUndo(g.state)).toBe(false);
+    expect(() => transition(g.state, 'question-timeout', g, t + 20000)).toThrow();
+    expect(() => transition(g.state, 'reopen', g, t + 20000)).toThrow();
+    act(g, 'next', 25000);
+    expect(g.state.question).toBe(2);
+    expect(g.state.completed).toBe(1);
+    expect(g.state.questionTimedOut).toBeUndefined();
+    expect(eligible(g.state)).toHaveLength(3);
+    act(g, 'undo', 27000);
+    expect(g.state.questionTimedOut).toBe(true);
+    expect(g.state.completed).toBe(1);
+    act(g, 'restart', 28000);
+    expect(g.state.questionTimedOut).toBeUndefined();
+    expect(g.state.completed).toBe(0);
+    expect(g.state.questionTimes?.q1).toBeUndefined();
+  });
+  it('lets an accepted last-millisecond buzz be judged after the deadline', () => {
+    const g = timed();
+    act(g, 'start', 0);
+    buzz(g, 'a', 9999);
+    expect(questionRemainingMs(g.state, t + 20000)).toBe(1);
+    expect(() => transition(g.state, 'question-timeout', g, t + 20000)).toThrow();
+    act(g, 'correct', 20000);
+    expect(g.state.questionTimes?.q1).toMatchObject({ outcome: 'correct', elapsedMs: 9999 });
+  });
+  it('preserves actual wrong answers and scores when a later buzzer window expires', () => {
+    const g = timed();
+    g.settings.incorrectPoints = -3;
+    act(g, 'start', 0);
+    buzz(g, 'a', 2000);
+    act(g, 'incorrect', 3000);
+    act(g, 'reopen', 4000);
+    act(g, 'question-timeout', 12000);
+    expect(statistics(g).find((row) => row.id === 'a')).toMatchObject({ points: -3, incorrect: 1, buzzes: 1 });
+    expect(statistics(g).find((row) => row.id === 'b')).toMatchObject({ points: 0, incorrect: 0, buzzes: 0 });
+  });
+  it('finalises expired games with a timed-out question even if the host was disconnected', () => {
+    const g = timed();
+    g.timeoutVersion = 1;
+    act(g, 'start', 0);
+    const final = finalTimeoutResults(g, t + inactivityMs);
+    expect(final.state.phase).toBe('ended');
+    expect(final.state.completed).toBe(1);
+    expect(final.state.questionTimes?.q1).toMatchObject({ outcome: 'timed-out', elapsedMs: 10000 });
   });
 });

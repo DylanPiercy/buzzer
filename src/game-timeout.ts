@@ -1,4 +1,5 @@
 import { transition, type Game } from './game';
+import { questionTimeoutDue } from './question-clock';
 
 export const inactivityMs = 30 * 60 * 1000;
 export const offlineMs = 5 * 60 * 1000;
@@ -41,5 +42,8 @@ export function finalTimeoutResults(game: Game, now: number): Game {
   const present = Object.values(game.presence ?? {}).some((c) => Object.keys(c).length > 0);
   const offlineDeadline = present ? Infinity : Math.max(game.createdAt, game.offlineAt ?? 0) + offlineMs;
   const deadline = game.timeoutVersion === 1 ? Math.min(lastActivity + inactivityMs, offlineDeadline, now) : now;
-  return { ...game, state: transition(game.state, 'end', game, deadline) };
+  const state = questionTimeoutDue(game.state, deadline)
+    ? transition(game.state, 'question-timeout', game, deadline)
+    : game.state;
+  return { ...game, state: transition(state, 'end', game, deadline) };
 }
