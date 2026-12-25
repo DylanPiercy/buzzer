@@ -1,0 +1,141 @@
+export type Mode = 'teams' | 'individual';
+export type Phase = 'lobby' | 'open' | 'final' | 'paused' | 'ended';
+export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
+export interface Player { name: string; teamId?: string; joinedAt: number }
+export interface Team { name: string }
+export type Players = Record<string, Player>;
+export type Teams = Record<string, Team>;
+export interface Competitor { name: string; id: string }
+export interface Buzz { playerId: string; competitorId: string; generation: number }
+export interface Attempt { question: number; competitorId: string; playerId?: string; result: 'correct' | 'incorrect' | 'dismissed'; buzzed: boolean; points: number }
+export interface StateCore {
+  phase: Phase; question: number; completed: number; generation: number;
+  competitors?: Record<string, Competitor>; excluded?: Record<string, true>;
+  buzz?: Buzz; finalCompetitor?: string; resumePhase?: 'open' | 'final';
+  attempts?: Record<string, Attempt>;
+}
+export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
+export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>> }
+export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
+export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, skipFinalBuzz: true, midGameJoin: false, sound: true };
+export const initialState = (): GameState => ({ phase: 'lobby', question: 0, completed: 0, generation: 0 });
+export function competitorId(uid: string, player: Player, settings: Settings): string | undefined {
+  return settings.mode === 'teams' ? player.teamId : uid;
+}
+export function roster(players: Players = {}, teams: Teams = {}, settings: Settings): Record<string, Competitor> {
+  const result: Record<string, Competitor> = {};
+  for (const [uid, player] of Object.entries(players)) {
+    const id = competitorId(uid, player, settings);
+    if (id && (settings.mode === 'individual' || teams[id])) result[id] = { id, name: settings.mode === 'teams' ? teams[id].name : player.name };
+  }
+  return result;
+}
+export function eligible(state: StateCore): string[] { return Object.keys(state.competitors ?? {}).filter(id => !state.excluded?.[id]); }
+export function canBuzz(state: GameState, uid: string, player: Player | undefined, settings: Settings): boolean {
+  if (!player || state.phase !== 'open' || state.buzz) return false;
+  const id = competitorId(uid, player, settings);
+  return !!id && eligible(state).includes(id);
+}
+const core = (state: GameState): StateCore => { const { undo: _undo, ...rest } = state; return structuredClone(rest); };
+const signature = (buzz?: Buzz) => buzz ? `${buzz.playerId}:${buzz.generation}` : undefined;
+export function canUndo(state: GameState): boolean { return !!state.undo && signature(state.buzz) === state.undo.expectedBuzz; }
+function configureOpen(state: StateCore, settings: Settings) {
+  delete state.buzz; delete state.finalCompetitor; delete state.resumePhase;
+  const remaining = eligible(state);
+  if (settings.skipFinalBuzz && remaining.length === 1) {
+    state.phase = 'final'; state.finalCompetitor = remaining[0];
+  } else state.phase = 'open';
+}
+function nextQuestion(state: StateCore, game: Game) {
+  state.completed++; state.question++;
+  state.competitors = roster(game.players, game.teams, game.settings);
+  delete state.excluded;
+  configureOpen(state, game.settings);
+}
+function record(state: StateCore, result: Attempt['result'], game: Game) {
+  const buzz = state.buzz;
+  const id = buzz?.competitorId ?? state.finalCompetitor;
+  if (!id) throw new Error('No competitor is awaiting a decision.');
+  const attempt: Attempt = {
+    question: state.question, competitorId: id, result, buzzed: !!buzz,
+    points: result === 'correct' ? game.settings.correctPoints : result === 'incorrect' ? game.settings.incorrectPoints : 0,
+    ...(buzz ? { playerId: buzz.playerId } : {})
+  };
+  state.attempts = { ...state.attempts, [String(state.generation).padStart(10, '0')]: attempt };
+}
+// Pure state transition. Every new window has a strictly increasing generation.
+export function transition(current: GameState, action: Action, game: Game): GameState {
+  if (action === 'undo') {
+    if (!canUndo(current)) throw new Error('This action can no longer be undone.');
+    const restored = structuredClone(current.undo!.before);
+    restored.generation = current.generation + 1;
+    if (restored.buzz) restored.buzz.generation = restored.generation;
+    return restored;
+  }
+  const previous = core(current);
+  const state = core(current);
+  const active = state.phase === 'open' || state.phase === 'final';
+  if (action === 'start') {
+    if (state.phase !== 'lobby') throw new Error('Game already started.');
+    const competitors = roster(game.players, game.teams, game.settings);
+    if (Object.keys(competitors).length < 2) throw new Error('At least two competing players or teams are required.');
+    state.question = 1; state.competitors = competitors; configureOpen(state, game.settings);
+  } else if (action === 'correct' || action === 'incorrect' || action === 'dismiss') {
+    if (!active || (!state.buzz && state.phase !== 'final')) throw new Error('No answer is pending.');
+    if (action === 'dismiss' && !state.buzz) throw new Error('There is no buzz to dismiss.');
+    record(state, action === 'dismiss' ? 'dismissed' : action, game);
+    if (action === 'correct') nextQuestion(state, game);
+    else if (action === 'dismiss') configureOpen(state, game.settings);
+    else {
+      const id = state.buzz?.competitorId ?? state.finalCompetitor!;
+      state.excluded = { ...state.excluded, [id]: true };
+      if (!eligible(state).length) nextQuestion(state, game); else configureOpen(state, game.settings);
+    }
+  } else if (action === 'next' || action === 'restart') {
+    if (!active && state.phase !== 'paused') throw new Error('Game is not active.');
+    if (action === 'next') {
+      if (state.buzz) record(state, 'dismissed', game);
+      nextQuestion(state, game);
+    } else {
+      state.attempts = Object.fromEntries(Object.entries(state.attempts ?? {}).filter(([, a]) => a.question !== state.question));
+      state.competitors = roster(game.players, game.teams, game.settings);
+      delete state.excluded; configureOpen(state, game.settings);
+    }
+  } else if (action === 'pause') {
+    if (!active) throw new Error('Game cannot be paused.');
+    state.resumePhase = state.phase as 'open' | 'final'; state.phase = 'paused';
+  } else if (action === 'resume') {
+    if (state.phase !== 'paused' || !state.resumePhase) throw new Error('Game is not paused.');
+    state.phase = state.resumePhase; delete state.resumePhase;
+  } else if (action === 'end') {
+    if (!active && state.phase !== 'paused') throw new Error('Game is not active.');
+    if (state.buzz) record(state, 'dismissed', game);
+    // Count the unfinished question only if at least one attempt was made.
+    if (Object.values(state.attempts ?? {}).some(a => a.question === state.question)) state.completed++;
+    state.phase = 'ended'; delete state.buzz; delete state.finalCompetitor; delete state.resumePhase;
+  }
+  state.generation = current.generation + 1;
+  if (state.buzz) state.buzz.generation = state.generation;
+  return { ...state, undo: { before: previous, ...(state.buzz ? { expectedBuzz: signature(state.buzz) } : {}) } };
+}
+export interface Stats { id: string; name: string; points: number; buzzes: number; correct: number; incorrect: number; accuracy: number }
+export function statistics(game: Game, individual = false): Stats[] {
+  const rows = new Map<string, Stats>();
+  const add = (id: string, name: string): Stats => {
+    if (!rows.has(id)) rows.set(id, { id, name, points: 0, buzzes: 0, correct: 0, incorrect: 0, accuracy: 0 });
+    return rows.get(id)!;
+  };
+  const source = individual ? Object.fromEntries(Object.entries(game.players ?? {}).map(([id, p]) => [id, { id, name: p.name }])) : { ...roster(game.players, game.teams, game.settings), ...game.state.competitors };
+  Object.values(source).forEach(c => add(c.id, c.name));
+  for (const a of Object.values(game.state.attempts ?? {})) {
+    const id = individual ? a.playerId : a.competitorId;
+    if (!id) continue;
+    const row = add(id, game.players?.[id]?.name ?? game.teams?.[id]?.name ?? id);
+    if (a.buzzed) row.buzzes++;
+    if (a.result === 'correct') row.correct++;
+    if (a.result === 'incorrect') row.incorrect++;
+    row.points += a.points;
+  }
+  for (const row of rows.values()) row.accuracy = row.correct + row.incorrect ? Math.round(100 * row.correct / (row.correct + row.incorrect)) : 0;
+  return [...rows.values()].sort((a,b) => b.points - a.points || a.name.localeCompare(b.name));
+}
