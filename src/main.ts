@@ -183,7 +183,8 @@ function canStartGame(g: Game): boolean {
   return !busy && connected && !settingsSaving && !settingsEdits.pending && count>=2 && !unassigned;
 }
 function settingsStatus(): string {
-  if(settingsEdits.hasInvalid)return 'Enter valid whole-number points.';
+  const validation=settingsEdits.validationMessage;
+  if(validation)return validation;
   if(settingsFailed)return 'Could not save changes. Retry.';
   if(!connected && settingsEdits.pending)return 'Offline — waiting to save.';
   if(settingsSaving || settingsEdits.pending)return 'Saving changes…';

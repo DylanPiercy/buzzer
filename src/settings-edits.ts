@@ -34,6 +34,17 @@ export class SettingsEdits {
     return !!edit && edit.value === undefined;
   }
   get hasInvalid(): boolean { return [...this.edits.values()].some(edit => edit.value === undefined); }
+  get validationMessage(): string | undefined {
+    if (this.invalid('incorrectPoints')) {
+      const raw = this.value('incorrectPoints', '');
+      if (typeof raw === 'string' && Number(raw) > 0) return 'Incorrect answer points cannot be more than 0.';
+      return 'Incorrect answer points must be a whole number between -100 and 0.';
+    }
+    if (this.invalid('correctPoints')) return 'Correct answer points must be a whole number between 0 and 100.';
+    if (this.invalid('answerTimeSeconds')) return 'Answer countdown must be off or between 3 and 15 seconds.';
+    if (this.hasInvalid) return 'Check the invalid game setting.';
+    return undefined;
+  }
   get pending(): boolean { return this.edits.size > 0; }
   batch(): Batch {
     const patch: Partial<Settings> = {}, entries = new Map<SettingKey, Edit>();

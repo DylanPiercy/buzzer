@@ -37,6 +37,14 @@ describe('lobby setting autosave', () => {
     expect(edits.hasInvalid).toBe(true);
     expect(edits.batch().patch).toEqual({});
   });
+  it('explains why positive incorrect-answer points are rejected', () => {
+    const edits=new SettingsEdits();edits.edit('incorrectPoints','1');
+    expect(edits.validationMessage).toBe('Incorrect answer points cannot be more than 0.');
+    edits.edit('incorrectPoints','-101');
+    expect(edits.validationMessage).toBe('Incorrect answer points must be a whole number between -100 and 0.');
+    edits.edit('incorrectPoints','0');
+    expect(edits.validationMessage).toBeUndefined();
+  });
   it('accepts zero and false without substituting defaults', () => {
     const edits=new SettingsEdits();
     edits.edit('correctPoints','0');edits.edit('incorrectPoints','0');
