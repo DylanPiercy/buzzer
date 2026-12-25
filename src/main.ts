@@ -1,6 +1,6 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, type Game, type Action, type Stats, type Settings } from './game';
+import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type Action, type Stats, type Settings } from './game';
 import * as api from './firebase';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -215,11 +215,13 @@ function availability(g: Game, showMembers = false) {
   return `<section class="panel"><h2>${g.settings.mode === 'teams' ? 'Teams' : 'Players'}</h2><ul class="status-list">${rows.map(c => {
     const out = !!g.state.excluded?.[c.id], active = g.state.buzz?.competitorId === c.id || g.state.finalCompetitor === c.id;
     const pending = !g.state.competitors?.[c.id];
+    const judgement = g.state.phase === 'judged' && g.state.judgement?.competitorId === c.id ? g.state.judgement.result : undefined;
+    const waiting = g.state.phase === 'judged' && !out && !judgement;
     const members = g.settings.mode === 'teams' ? Object.entries(g.players ?? {}).filter(([,p]) => p.teamId === c.id) : [];
     const present = g.settings.mode === 'teams' ? members.some(([pid]) => online(pid)) : online(c.id);
     const memberNames = showMembers && g.settings.mode === 'teams' && members.length
       ? `<small class="team-members">${members.map(([,p]) => esc(p.name)).join(' · ')}</small>` : '';
-    return `<li><span>${esc(c.name)}${!present ? ' <small class="muted">· Offline</small>' : ''}${memberNames}</span><span class="pill ${out ? 'out' : active ? 'active' : pending ? 'pending' : 'ready'}">${out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : 'Eligible'}</span></li>`;
+    return `<li><span>${esc(c.name)}${!present ? ' <small class="muted">· Offline</small>' : ''}${memberNames}</span><span class="pill ${judgement === 'correct' ? 'ready' : judgement === 'incorrect' || out ? 'out' : active ? 'active' : pending || waiting ? 'pending' : 'ready'}">${judgement === 'correct' ? 'Correct' : judgement === 'incorrect' ? 'Incorrect' : out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : waiting ? 'Waiting' : 'Eligible'}</span></li>`;
   }).join('') || '<li class="muted">No competitors yet</li>'}</ul></section>`;
 }
 function answerTimer(g: Game) {
@@ -230,6 +232,15 @@ function answerTimer(g: Game) {
 }
 function stage(g: Game, host = false) {
   const s = g.state, b = s.buzz;
+  if (s.phase === 'judged' && s.judgement) {
+    const correct = s.judgement.result === 'correct', resolved = questionResolved(s);
+    const final = !resolved && g.settings.skipFinalBuzz && eligible(s).length === 1;
+    const name = names(g)[s.judgement.competitorId]?.name ?? 'Competitor';
+    const guidance = resolved ? (correct ? 'Read the next question, then open the buzzers.' : 'No competitors remain. Read the next question, then open the buzzers.')
+      : final ? 'One competitor remains. Continue to their answer without a buzz.' : 'When ready, reopen the buzzers for eligible competitors.';
+    const label = resolved ? 'Next question →' : final ? 'Continue to final competitor →' : 'Reopen buzzers';
+    return `<section class="stage stage-judged ${correct?'stage-correct':'stage-incorrect'}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(name)}</h1><p class="judgement-result">${correct?'✓ Correct answer':'✕ Incorrect answer'}</p><p>${host?guidance:resolved?'Waiting for the next question':final?'Waiting for the final competitor':'Waiting for the host to reopen buzzers'}</p>${host?`<div class="decision">${btn(label,resolved?'next':'reopen','primary',busy||!connected)}</div>`:''}</section>`;
+  }
   let headline = 'Buzzers open', detail = 'Waiting for a buzz', cls = 'stage-ready';
   if (s.phase === 'paused') { headline = 'Game paused'; detail = 'Waiting for the host'; cls = 'stage-paused'; }
   else if (b) { headline = names(g)[b.competitorId]?.name ?? 'Competitor'; detail = g.settings.mode === 'teams' ? `${g.players?.[b.playerId]?.name ?? 'Player'} buzzed in` : 'Buzzed in'; cls = 'stage-buzzed'; }
@@ -238,7 +249,8 @@ function stage(g: Game, host = false) {
 }
 function hostGame(g: Game) {
   const off = busy || !connected;
-  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${stage(g,true)}<section class="toolbar">${btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn('Undo last action','undo','',off || !canUndo(g.state))}${btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}`;
+  const judged = g.state.phase === 'judged';
+  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}`;
 }
 function joinPlayer(g: Game) {
   const teams = Object.entries(g.teams ?? {});
@@ -264,6 +276,7 @@ function playerView(g: Game) {
   if (!connected) { label='OFFLINE'; description='Reconnecting to the game…'; style='waiting'; }
   else if (s.phase==='paused') { label='PAUSED'; description='Waiting for the host to resume.'; }
   else if (cid && s.excluded?.[cid]) { label='ELIMINATED'; description='You can try again on the next question.'; style='eliminated'; }
+  else if (s.phase==='judged') { label='WAITING'; description=questionResolved(s)?'Waiting for the next question.':'Waiting for the host to continue.'; }
   else if (s.phase==='final' && s.finalCompetitor===cid) { label='YOUR TURN'; description='Give your answer to the host. No buzz needed.'; style='answering'; }
   else if (s.buzz && s.buzz.playerId===uid) { label='YOU BUZZED'; description='Give your answer to the host.'; style='answering'; }
   else if (s.buzz && s.buzz.competitorId===cid) { label='YOUR TEAM'; description='Your team is answering.'; style='answering'; }

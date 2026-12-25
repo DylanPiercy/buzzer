@@ -1,5 +1,5 @@
 export type Mode = 'teams' | 'individual';
-export type Phase = 'lobby' | 'open' | 'final' | 'paused' | 'ended';
+export type Phase = 'lobby' | 'open' | 'final' | 'judged' | 'paused' | 'ended';
 export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; answerTimeSeconds?: number; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
 export interface Player { name: string; nameKey?: string; teamId?: string; joinedAt: number }
 export interface Team { name: string; nameKey?: string }
@@ -14,10 +14,11 @@ export interface StateCore {
   buzz?: Buzz; finalCompetitor?: string; resumePhase?: 'open' | 'final';
   attempts?: Record<string, Attempt>;
   pausedAnswerMs?: number;
+  judgement?: { competitorId: string; result: 'correct' | 'incorrect' };
 }
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
 export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; nameIndexVersion?: 1; playerNames?: Record<string, string>; teamNameIndexVersion?: 1; teamNames?: Record<string, string>; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>> }
-export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
+export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'reopen' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
 export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, answerTimeSeconds: 0, skipFinalBuzz: true, midGameJoin: false, sound: true };
 // Encode RTDB-forbidden key characters without losing punctuation or introducing aliases.
 // Keep this in sync with the player and team nameKey validation in database.rules.json.
@@ -40,6 +41,9 @@ export function roster(players: Players = {}, teams: Teams = {}, settings: Setti
   return result;
 }
 export function eligible(state: StateCore): string[] { return Object.keys(state.competitors ?? {}).filter(id => !state.excluded?.[id]); }
+export function questionResolved(state: StateCore): boolean {
+  return state.phase === 'judged' && !!state.judgement && (state.judgement.result === 'correct' || eligible(state).length === 0);
+}
 export function canBuzz(state: GameState, uid: string, player: Player | undefined, settings: Settings): boolean {
   if (!player || state.phase !== 'open' || state.buzz) return false;
   const id = competitorId(uid, player, settings);
@@ -59,14 +63,15 @@ export function answerRemainingMs(state: StateCore, settings: Settings, time: nu
   return remaining === undefined ? undefined : Math.max(0, Math.min(duration, remaining));
 }
 function configureOpen(state: StateCore, settings: Settings) {
-  delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs;
+  delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs; delete state.judgement;
   const remaining = eligible(state);
   if (settings.skipFinalBuzz && remaining.length === 1) {
     state.phase = 'final'; state.finalCompetitor = remaining[0];
   } else state.phase = 'open';
 }
 function nextQuestion(state: StateCore, game: Game) {
-  state.completed++; state.question++;
+  if (!questionResolved(state)) state.completed++;
+  state.question++;
   state.competitors = roster(game.players, game.teams, game.settings);
   delete state.excluded;
   configureOpen(state, game.settings);
@@ -109,19 +114,28 @@ export function transition(current: GameState, action: Action, game: Game, time 
     if (!active || (!state.buzz && state.phase !== 'final')) throw new Error('No answer is pending.');
     if (action === 'dismiss' && !state.buzz) throw new Error('There is no buzz to dismiss.');
     record(state, action === 'dismiss' ? 'dismissed' : action, game);
-    if (action === 'correct') nextQuestion(state, game);
-    else if (action === 'dismiss' || game.settings.eliminateOnIncorrect === false) configureOpen(state, game.settings);
+    if (action === 'dismiss') configureOpen(state, game.settings);
     else {
-      const id = state.buzz?.competitorId ?? state.finalCompetitor!;
-      state.excluded = { ...state.excluded, [id]: true };
-      if (!eligible(state).length) nextQuestion(state, game); else configureOpen(state, game.settings);
+      const id = (state.buzz?.competitorId ?? state.finalCompetitor)!;
+      if (action === 'incorrect' && game.settings.eliminateOnIncorrect !== false) {
+        state.excluded = { ...state.excluded, [id]: true };
+      }
+      state.phase = 'judged';
+      state.judgement = { competitorId: id, result: action };
+      // A judged question is locked until the host explicitly continues.
+      delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs;
+      if (questionResolved(state)) state.completed++;
     }
+  } else if (action === 'reopen') {
+    if (state.phase !== 'judged' || !state.judgement || questionResolved(state)) throw new Error('There are no buzzers to reopen. Move to the next question.');
+    configureOpen(state, game.settings);
   } else if (action === 'next' || action === 'restart') {
-    if (!active && state.phase !== 'paused') throw new Error('Game is not active.');
+    if (!active && state.phase !== 'paused' && state.phase !== 'judged') throw new Error('Game is not active.');
     if (action === 'next') {
       if (state.buzz) record(state, 'dismissed', game);
       nextQuestion(state, game);
     } else {
+      if (questionResolved(state)) state.completed--;
       state.attempts = Object.fromEntries(Object.entries(state.attempts ?? {}).filter(([, a]) => a.question !== state.question));
       state.competitors = roster(game.players, game.teams, game.settings);
       delete state.excluded; configureOpen(state, game.settings);
@@ -139,15 +153,19 @@ export function transition(current: GameState, action: Action, game: Game, time 
     }
     state.phase = state.resumePhase; delete state.resumePhase; delete state.pausedAnswerMs;
   } else if (action === 'end') {
-    if (!active && state.phase !== 'paused') throw new Error('Game is not active.');
+    if (!active && state.phase !== 'paused' && state.phase !== 'judged') throw new Error('Game is not active.');
     if (state.buzz) record(state, 'dismissed', game);
     // Count the unfinished question only if at least one attempt was made.
-    if (Object.values(state.attempts ?? {}).some(a => a.question === state.question)) state.completed++;
-    state.phase = 'ended'; delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs;
+    if (!questionResolved(state) && Object.values(state.attempts ?? {}).some(a => a.question === state.question)) state.completed++;
+    state.phase = 'ended'; delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs; delete state.judgement;
   }
   state.generation = current.generation + 1;
   if (state.buzz) state.buzz.generation = state.generation;
-  return { ...state, undo: { before: previous, ...(state.buzz ? { expectedBuzz: signature(state.buzz) } : {}) } };
+  // Continuing a judgement is part of that judgement for Undo purposes.
+  // Until another buzz is accepted, Undo can still reverse the verdict and restore its answer.
+  const undoBefore = current.phase === 'judged' && (action === 'next' || action === 'reopen') && current.undo && canUndo(current)
+    ? current.undo.before : previous;
+  return { ...state, undo: { before: undoBefore, ...(state.buzz ? { expectedBuzz: signature(state.buzz) } : {}) } };
 }
 export interface Stats { id: string; name: string; points: number; buzzes: number; correct: number; incorrect: number; accuracy: number }
 export function statistics(game: Game, individual = false): Stats[] {
