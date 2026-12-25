@@ -347,6 +347,14 @@ tbody tr:last-child td { border-bottom: 0; }
 .display-container .stage { min-height: 275px; }
 .display-container .stage h1 { font-size: clamp(2.7rem, 7vw, 6rem); }
 .display-container .join-code { font-size: clamp(2rem, 5vw, 4.6rem); }
+.display-lobby { align-items: start; }
+.lobby-team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; }
+.lobby-team { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.lobby-team h3 { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.lobby-team .people { margin: 8px 0 0; }
+.lobby-team .person { padding: 8px 0; }
+.lobby-team .person:first-child { border-top: 0; }
+
 
 /* Feedback, accessibility and responsive layouts */
 .alert { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 12px 16px; border-radius: 12px; margin-bottom: 16px; font-size: .9rem; }

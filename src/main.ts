@@ -273,9 +273,17 @@ function playerView(g: Game) {
   else if (s.phase!=='lobby') { label='LOCKED'; description='Waiting for the current answer.'; }
   return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-label">${label}</span></button><p class="player-status" role="status">${description}</p>${s.buzz && (s.buzz.playerId===uid || s.buzz.competitorId===cid) ? answerTimer(g) : ''}${playerLobbyControls(g)}</section>`;
 }
+function displayLobbyTeams(g: Game) {
+  const players = Object.entries(g.players ?? {}), teams = Object.entries(g.teams ?? {});
+  const group = (name: string, members: typeof players) => `<section class="lobby-team"><div class="section-heading"><h3>${esc(name)}</h3><span class="count">${members.length} ${members.length === 1 ? 'player' : 'players'}</span></div><ul class="people">${members.map(([pid,p]) => `<li class="person"><span class="presence ${online(pid) ? 'present' : ''}" title="${online(pid) ? 'Connected' : 'Disconnected'}"></span><span>${esc(p.name)}</span></li>`).join('') || '<li class="muted">No players yet</li>'}</ul></section>`;
+  const unassigned = players.filter(([,p]) => !p.teamId || !g.teams?.[p.teamId]);
+  const groups = teams.map(([tid,t]) => group(t.name, players.filter(([,p]) => p.teamId === tid)));
+  if (unassigned.length) groups.push(group('Unassigned', unassigned));
+  return `<section class="panel"><div class="section-heading"><h2>Teams</h2><span class="count">${players.length} joined · ${players.filter(([pid])=>online(pid)).length} online</span></div>${groups.length ? `<div class="lobby-team-grid">${groups.join('')}</div>` : '<p>Waiting for the host to create teams.</p>'}</section>`;
+}
 function displayView(g: Game) {
   if (g.state.phase==='ended') return results(g,false);
-  return `<div class="page-heading"><div><span class="eyebrow">QUIZ DISPLAY</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns">${invite(g,true)}${playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
+  return `<div class="page-heading"><div><span class="eyebrow">QUIZ DISPLAY</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
 }
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
