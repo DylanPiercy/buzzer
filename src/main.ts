@@ -1,3 +1,4 @@
+import { questionElapsedMs, questionClockRunning, timingStatistics, formatQuestionTime, type QuestionTiming } from './question-clock';
 import { timeoutReason, timeoutMessage, finalTimeoutResults } from './game-timeout';
 import './style.css';
 import QRCode from 'qrcode';
@@ -576,6 +577,13 @@ function answerTimer(g: Game) {
   const seconds = Math.ceil(remaining / 1000);
   return `<div class="answer-timer ${seconds<=3?'urgent':''}" data-answer-timer role="timer"><span data-answer-label>${g.state.phase==='paused'?'Timer paused':seconds===0?'Time is up':'Time to answer'}</span><strong data-answer-seconds>${seconds}s</strong><progress aria-label="Answer time remaining" max="${buzzAnswerDurationMs(g.state,g.settings)}" value="${remaining}"></progress></div>`;
 }
+function questionClock(g: Game) {
+  const elapsed=questionElapsedMs(g.state,api.now());
+  if(elapsed===undefined)return '';
+  const running=connected && questionClockRunning(g.state);
+  const status=!connected?'Syncing':questionResolved(g.state)?'Complete':running?'Running':'Paused';
+  return `<div class="question-clock ${running?'running':''}" role="timer" aria-label="Question time" aria-live="off"><div><span>Question time</span><small>${status}</small></div><strong data-question-time>${formatQuestionTime(elapsed)}</strong></div>`;
+}
 function stage(g: Game, host = false) {
   const s = g.state, b = s.buzz;
   if (s.phase === 'judged' && s.judgement) {
@@ -585,13 +593,13 @@ function stage(g: Game, host = false) {
     const guidance = resolved ? (correct ? 'Read the next question, then open the buzzers.' : 'No competitors remain. Read the next question, then open the buzzers.')
       : final ? 'One competitor remains. Continue to their answer without a buzz.' : 'When ready, reopen the buzzers for eligible competitors.';
     const label = resolved ? 'Next question →' : final ? 'Continue to final competitor →' : 'Reopen buzzers';
-    return `<section class="stage stage-judged ${correct?'stage-correct':'stage-incorrect'}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(name)}</h1><p class="judgement-result">${correct?'✓ Correct answer':!host&&resolved?'✕ Question unanswered':'✕ Incorrect answer'}</p><p>${host?guidance:resolved?'Waiting for the next question':final?'Waiting for the final competitor':'Waiting for the host to reopen buzzers'}</p>${host?`<div class="decision">${btn(label,resolved?'next':'reopen','primary',hostActionsBlocked())}</div>`:''}</section>`;
+    return `<section class="stage stage-judged ${correct?'stage-correct':'stage-incorrect'}"><span class="eyebrow">QUESTION ${s.question}</span>${questionClock(g)}<h1>${esc(name)}</h1><p class="judgement-result">${correct?'✓ Correct answer':!host&&resolved?'✕ Question unanswered':'✕ Incorrect answer'}</p><p>${host?guidance:resolved?'Waiting for the next question':final?'Waiting for the final competitor':'Waiting for the host to reopen buzzers'}</p>${host?`<div class="decision">${btn(label,resolved?'next':'reopen','primary',hostActionsBlocked())}</div>`:''}</section>`;
   }
   let headline = 'Buzzers open', detail = 'Waiting for a buzz', cls = 'stage-ready';
   if (s.phase === 'paused') { headline = 'Game paused'; detail = 'Waiting for the host'; cls = 'stage-paused'; }
   else if (b) { headline = names(g)[b.competitorId]?.name ?? 'Competitor'; detail = g.settings.mode === 'teams' ? `${g.players?.[b.playerId]?.name ?? 'Player'} buzzed in` : 'Buzzed in'; cls = 'stage-buzzed'; }
   else if (s.phase === 'final') { headline = names(g)[s.finalCompetitor!]?.name ?? 'Final competitor'; detail = 'Final competitor · no buzz needed'; cls = 'stage-buzzed'; }
-  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(headline)}</h1><p>${esc(detail)}</p>${answerTimer(g)}${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',hostActionsBlocked())}${btn('✕ Incorrect','incorrect','danger',hostActionsBlocked())}${b ? btn('Dismiss buzz','dismiss','secondary',hostActionsBlocked()) : ''}</div>` : ''}</section>`;
+  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span>${questionClock(g)}<h1>${esc(headline)}</h1><p>${esc(detail)}</p>${answerTimer(g)}${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',hostActionsBlocked())}${btn('✕ Incorrect','incorrect','danger',hostActionsBlocked())}${b ? btn('Dismiss buzz','dismiss','secondary',hostActionsBlocked()) : ''}</div>` : ''}</section>`;
 }
 function hostGame(g: Game) {
   const off = hostActionsBlocked();
@@ -650,11 +658,18 @@ function displayView(g: Game) {
   if (g.state.phase==='ended') return `<div class="page-heading"><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><div class="toolbar">${displaySoundButton()}${btn('Leave display','leave-display','small')}</div></div>${results(g,false)}`;
   return `<div class="page-heading"><div><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${displaySoundButton()}${btn('Full screen','fullscreen','small')}${btn('Leave display','leave-display','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${joiningOpen(g)?invite(g,true):''}`}`;
 }
+function questionTimingResults(g: Game) {
+  const stats=timingStatistics(g.state);
+  if(!stats.questions.length)return '';
+  const who=(q:QuestionTiming|undefined)=>q? `Question ${q.question}${q.competitorName?' · '+q.competitorName:''}`:'No timed correct answers';
+  const labels={correct:'Correct',unanswered:'Unanswered',skipped:'Skipped'};
+  return `<section class="question-timing-results"><h2>Question timings</h2><div class="metric-grid"><section class="panel metric"><span>Fastest correct answer</span><strong>${formatQuestionTime(stats.fastest?.elapsedMs)}</strong><p>${esc(who(stats.fastest))}</p></section><section class="panel metric"><span>Slowest correct answer</span><strong>${formatQuestionTime(stats.slowest?.elapsedMs)}</strong><p>${esc(who(stats.slowest))}</p></section><section class="panel metric"><span>Average correct answer time</span><strong>${formatQuestionTime(stats.averageCorrectMs)}</strong><p>Correctly answered questions</p></section></div><section class="panel"><div class="section-heading"><h2>Time by question</h2><span class="muted">Average: ${formatQuestionTime(stats.averageQuestionMs)}</span></div><p class="muted timing-hint">Only time with buzzers open is counted.</p><div class="table-scroll"><table><thead><tr><th>Question</th><th>Result</th><th>Answered by</th><th>Time</th></tr></thead><tbody>${stats.questions.map(q=>`<tr><td>${q.question}</td><td>${labels[q.outcome]}</td><td>${esc(q.competitorName ?? '—')}</td><td class="question-time-cell">${formatQuestionTime(q.elapsedMs)}</td></tr>`).join('')}</tbody></table></div></section></section>`;
+}
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
   const ended = g.state.phase === 'ended';
   const metrics = [['Most buzzes','buzzes'],['Most correct','correct'],['Most incorrect','incorrect']] as const;
-  return `<section class="results-hero"><span class="eyebrow">${ended ? 'FINAL RESULTS' : 'GAME STATISTICS'} · ${g.state.completed} QUESTIONS</span><h1>${esc(ended ? winners.map(r=>r.name).join(' & ') || 'No winner' : 'Game ' + g.code)}</h1><p>${ended ? (winners.length>1?'Joint winners':winners.length?'Winner':'No competitors') + ' · ' + (rows[0]?.points ?? 0) + (rows[0]?.points === 1 ? ' point' : ' points') : g.state.phase === 'lobby' ? 'Game not started' : 'Game has not ended · statistics so far'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,ended?'Final leaderboard':'Leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}${role==='display' ? '' : '<a class="button primary" href="/" data-nav="/">Back to home</a>'}</div>${host ? displayConnections(g) : ''}`;
+  return `<section class="results-hero"><span class="eyebrow">${ended ? 'FINAL RESULTS' : 'GAME STATISTICS'} · ${g.state.completed} QUESTIONS</span><h1>${esc(ended ? winners.map(r=>r.name).join(' & ') || 'No winner' : 'Game ' + g.code)}</h1><p>${ended ? (winners.length>1?'Joint winners':winners.length?'Winner':'No competitors') + ' · ' + (rows[0]?.points ?? 0) + (rows[0]?.points === 1 ? ' point' : ' points') : g.state.phase === 'lobby' ? 'Game not started' : 'Game has not ended · statistics so far'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,ended?'Final leaderboard':'Leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}${questionTimingResults(g)}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}${role==='display' ? '' : '<a class="button primary" href="/" data-nav="/">Back to home</a>'}</div>${host ? displayConnections(g) : ''}`;
 }
 function render() {
   const status = recovery.status(Date.now());
@@ -931,6 +946,13 @@ function tickAnswerTimer() {
   const g = game;
   if (!g) { countdownCues.reset(); return; }
   const time = api.now(), remaining = answerRemainingMs(g.state, g.settings, time);
+  if(connected && questionClockRunning(g.state)){
+    const clock=app.querySelector<HTMLElement>('[data-question-time]');
+    if(clock){
+      const value=formatQuestionTime(questionElapsedMs(g.state,time));
+      if(clock.textContent!==value)clock.textContent=value;
+    }
+  }
   if (remaining === undefined) { countdownCues.reset(); return; }
   const seconds = Math.ceil(remaining / 1000);
   const timer = app.querySelector<HTMLElement>('[data-answer-timer]');

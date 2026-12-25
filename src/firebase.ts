@@ -466,7 +466,13 @@ export async function hostAction(id: string, game: Game, action: Action) {
     // A retry may only operate on the exact state the host saw.
     if (current.generation !== game.state.generation || current.buzz?.playerId !== game.state.buzz?.playerId) return undefined;
     const time = now();
-    try { return { ...transition(current, action, game, time), activityAt:serverTimestamp() }; } catch (e) { failure = e; return undefined; }
+    try {
+      const next=transition(current,action,game,time);
+      // Opening timestamps are set by Firebase at commit, not by the host device.
+      return { ...next, activityAt:serverTimestamp(),
+        ...(next.questionClock?.openedAt !== undefined
+          ? {questionClock:{...next.questionClock,openedAt:serverTimestamp()}} : {}) };
+    } catch (e) { failure = e; return undefined; }
   }, { applyLocally: false });
   if (failure) throw failure;
   if (!result.committed) throw new Error('The game changed. Review the current state and try again.');

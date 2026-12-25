@@ -27,5 +27,10 @@ export function timeoutMessage(reason: TimeoutReason): string {
 // as End game without writing or allowing a later reconnect to revive the room.
 export function finalTimeoutResults(game: Game, now: number): Game {
   if (game.state.phase === 'lobby' || game.state.phase === 'ended') return game;
-  return { ...game, state: transition(game.state, 'end', game, now) };
+  // Final timing cannot grow each time someone looks at an already expired game.
+  const lastActivity=Math.max(game.createdAt,game.activityAt ?? 0,game.state.activityAt ?? 0,game.state.buzz?.acceptedAt ?? 0);
+  const present=Object.values(game.presence ?? {}).some(c=>Object.keys(c).length>0);
+  const offlineDeadline=present?Infinity:Math.max(game.createdAt,game.offlineAt ?? 0)+offlineMs;
+  const deadline=game.timeoutVersion===1?Math.min(lastActivity+inactivityMs,offlineDeadline,now):now;
+  return { ...game, state: transition(game.state, 'end', game, deadline) };
 }

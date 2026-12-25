@@ -1,3 +1,4 @@
+import { freezeQuestionClock, resumeQuestionClock, recordQuestionTiming, clearQuestionTiming, type QuestionClock, type QuestionTiming } from './question-clock';
 import type { DisplayConnection } from './display-presence';
 
 export type Mode = 'teams' | 'individual';
@@ -16,6 +17,7 @@ export interface StateCore {
   buzz?: Buzz; finalCompetitor?: string; resumePhase?: 'open' | 'final';
   attempts?: Record<string, Attempt>;
   pausedAnswerMs?: number; activityAt?: number;
+  questionClock?: QuestionClock; questionTimes?: Record<string, QuestionTiming>;
   judgement?: { competitorId: string; result: 'correct' | 'incorrect' };
 }
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
@@ -94,6 +96,7 @@ function configureOpen(state: StateCore, settings: Settings) {
 function nextQuestion(state: StateCore, game: Game) {
   if (!questionResolved(state)) state.completed++;
   state.question++;
+  clearQuestionTiming(state);
   state.competitors = roster(game.players, game.teams, game.settings);
   delete state.excluded;
   configureOpen(state, game.settings);
@@ -122,16 +125,19 @@ export function transition(current: GameState, action: Action, game: Game, time 
         restored.buzz.answerStartedAt = time - (buzzAnswerDurationMs(restored, game.settings) - current.pausedAnswerMs);
       }
     }
+    // Undo restores the earlier accumulated time, not time spent waiting to undo.
+    resumeQuestionClock(restored,time);
     return restored;
   }
   const previous = core(current);
-  const state = core(current);
+  freezeQuestionClock(previous,time);
+  const state = structuredClone(previous);
   const active = state.phase === 'open' || state.phase === 'final';
   if (action === 'start') {
     if (state.phase !== 'lobby') throw new Error('Game already started.');
     const competitors = roster(game.players, game.teams, game.settings);
     if (Object.keys(competitors).length < 2) throw new Error('At least two competing players or teams are required.');
-    state.question = 1; state.competitors = competitors; configureOpen(state, game.settings);
+    state.question = 1; state.competitors = competitors; clearQuestionTiming(state); configureOpen(state, game.settings);
   } else if (action === 'correct' || action === 'incorrect' || action === 'dismiss') {
     if (!active || (!state.buzz && state.phase !== 'final')) throw new Error('No answer is pending.');
     if (action === 'dismiss' && !state.buzz) throw new Error('There is no buzz to dismiss.');
@@ -146,7 +152,11 @@ export function transition(current: GameState, action: Action, game: Game, time 
       state.judgement = { competitorId: id, result: action };
       // A judged question is locked until the host explicitly continues.
       delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs;
-      if (questionResolved(state)) state.completed++;
+      if (questionResolved(state)) {
+        state.completed++;
+        recordQuestionTiming(state,action==='correct'?'correct':'unanswered',
+          action==='correct'?state.competitors?.[id]?.name:undefined);
+      }
     }
   } else if (action === 'reopen') {
     if (state.phase !== 'judged' || !state.judgement || questionResolved(state)) throw new Error('There are no buzzers to reopen. Move to the next question.');
@@ -155,9 +165,11 @@ export function transition(current: GameState, action: Action, game: Game, time 
     if (!active && state.phase !== 'paused' && state.phase !== 'judged') throw new Error('Game is not active.');
     if (action === 'next') {
       if (state.buzz) record(state, 'dismissed', game);
+      if (!questionResolved(state)) recordQuestionTiming(state,'skipped');
       nextQuestion(state, game);
     } else {
       if (questionResolved(state)) state.completed--;
+      clearQuestionTiming(state);
       state.attempts = Object.fromEntries(Object.entries(state.attempts ?? {}).filter(([, a]) => a.question !== state.question));
       state.competitors = roster(game.players, game.teams, game.settings);
       delete state.excluded; configureOpen(state, game.settings);
@@ -178,9 +190,13 @@ export function transition(current: GameState, action: Action, game: Game, time 
     if (!active && state.phase !== 'paused' && state.phase !== 'judged') throw new Error('Game is not active.');
     if (state.buzz) record(state, 'dismissed', game);
     // Count the unfinished question only if at least one attempt was made.
-    if (!questionResolved(state) && Object.values(state.attempts ?? {}).some(a => a.question === state.question)) state.completed++;
+    if (!questionResolved(state) && Object.values(state.attempts ?? {}).some(a => a.question === state.question)) {
+      state.completed++;
+      recordQuestionTiming(state,'skipped');
+    }
     state.phase = 'ended'; delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs; delete state.judgement;
   }
+  resumeQuestionClock(state,time);
   state.generation = current.generation + 1;
   if (state.buzz) state.buzz.generation = state.generation;
   // Continuing a judgement is part of that judgement for Undo purposes.

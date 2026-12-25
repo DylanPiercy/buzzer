@@ -767,3 +767,20 @@ describe('logical game timeouts',()=>{
   }finally{goOnline(host);}
  });
 });
+
+describe('question clock access',()=>{
+ it('accepts host timing writes but prevents players and spectators modifying the clock or results',async()=>{
+  const g=await seed();
+  const stateRef=ref(db('host'),path+'/state');
+  const state={...g.state,questionClock:{elapsedMs:0,openedAt:serverTimestamp()}};
+  await assertSucceeds(set(stateRef,state));
+  const current=(await get(ref(db('host'),path))).val() as Game;
+  expect(current.state.questionClock?.openedAt).toBeGreaterThan(0);
+  await assertFails(set(ref(db('a'),path+'/state/questionClock/elapsedMs'),1000));
+  await assertFails(set(ref(db('viewer'),path+'/state/questionTimes/q1'),{question:1,elapsedMs:0,outcome:'correct'}));
+  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation,acceptedAt:serverTimestamp()}));
+  const buzzed=(await get(ref(db('host'),path))).val() as Game;
+  await assertSucceeds(set(stateRef,transition(buzzed.state,'correct',buzzed)));
+  expect((await get(ref(db('viewer'),path+'/state/questionTimes/q1'))).val()).toMatchObject({question:1,outcome:'correct',competitorName:'Red'});
+ });
+});
