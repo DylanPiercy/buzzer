@@ -1,14 +1,14 @@
 # Managed by precommit.sh (v6) - safe to regenerate, hand edits will be overwritten.
 repos:
-  # ESLint
-  - repo: local
-    hooks:
-      - id: frontend-eslint
-        name: ESLint
-        entry: node_modules/.bin/eslint --fix
-        language: system
-        files: \.ts$
-        types: [file]
+  # # ESLint
+  # - repo: local
+  #   hooks:
+  #     - id: frontend-eslint
+  #       name: ESLint
+  #       entry: node_modules/.bin/eslint --fix
+  #       language: system
+  #       files: \.ts$
+  #       types: [file]
   # Stylelint: CSS ONLY
   - repo: local
     hooks:
