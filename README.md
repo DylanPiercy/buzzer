@@ -4,7 +4,7 @@ A standalone, real-time pub quiz buzzer for in-person games, built with vanilla 
 
 ## Quick start (local, free)
 
-Prerequisites: Node.js 22.12+ (Node 24 LTS recommended), npm and a Java 21+ JDK for the Firebase emulators. A Firebase account is **not** needed to run locally.
+Prerequisites: Node.js 26 LTS, npm and a Java 25+ JDK for the Firebase emulators. A Firebase account is **not** needed to run locally.
 
 ```sh
 npm ci
@@ -24,18 +24,13 @@ npm run dev
 
 Open **http://localhost:5173**. The first emulator startup downloads the emulator JAR. The application defaults to the isolated `demo-buzzer` project and automatically connects to both emulators. The emulator UI is at http://localhost:4000.
 
-### View and test every screen
+### Local network access
 
-1. On the landing page, select **Create game**. The browser will open the host lobby (`/host/<game-id>`).
-2. Teams is the default mode. Add two or more teams (three are useful for testing elimination). Save any desired settings.
-3. Open a **different browser profile or private window for each player**. Regular tabs in the same browser profile share the same anonymous Firebase identity; two tabs are not two players. Join using the displayed code or the invite link, then enter a name and select a team.
-4. Click **Open display** in the host lobby to open the read-only display (`/display/<game-id>`). The display can share the same browser profile as the host.
-5. Start the game. Players' screens automatically transition from lobby to buzzer.
-6. Try simultaneous buzzes. Only one should be accepted; the host and display identify the answering player/team. Other players see only their own status.
-7. Test **Incorrect**, **Correct**, **Dismiss buzz**, **Undo last action**, **Next question**, **Restart question**, **Pause / Resume**, and **End game**. With three teams, two incorrect answers should leave the last team answering automatically.
-8. Refresh a player or host page; their session should be restored as long as the anonymous identity is retained. Test Leave game on a player device, then join the same game again using its code: the original player, team and score should be restored without entering a name. End the game to see the final leaderboard.
+To use Buzzer on phones or other devices connected to the same local network, find your computer's LAN IP (on Ubuntu: `hostname -I`). Open `http://<LAN-IP>:5173` on the host and other devices, so generated invite URLs and QR codes use the reachable address. The dev server and emulators bind to all interfaces. Allow TCP 5173, 9000 and 9099 through your local firewall on a trusted private network only. Do **not** expose development emulators to the internet.
 
-To test from phones on the same Wi-Fi, find your computer's LAN IP (on Ubuntu: `hostname -I`). Open `http://<LAN-IP>:5173` on the host as well as the phones, so generated invite URLs and QR codes use the reachable address. The dev server and emulators bind to all interfaces. Allow TCP 5173, 9000 and 9099 through your local firewall on a trusted private network only. Do **not** expose development emulators to the internet. Full-screen, clipboard and wake lock support varies by browser and may require HTTPS or localhost; link copying has a manual fallback. Sound on the display requires pressing **Enable sound** once due to browser autoplay policies.
+Full-screen, clipboard and wake lock support varies by browser and may require HTTPS or localhost; link copying has a manual fallback. Sound on the display requires pressing **Enable sound** once due to browser autoplay policies.
+
+### Screen routes
 
 | Route | View |
 |---|---|
@@ -45,13 +40,13 @@ To test from phones on the same Wi-Fi, find your computer's LAN IP (on Ubuntu: `
 | `/player/<game-id>` | Player joining, lobby, buzzer and results |
 | `/display/<game-id>` | Read-only lobby, game and results |
 
-Use an actual game ID created by the app; the example code and IDs are placeholders. No cloud configuration is needed for these routes locally.
+Use an actual game ID created by the app; the example code and IDs are placeholders. No cloud configuration is needed for these routes locally. Regular tabs within the same browser profile share one anonymous Firebase identity; use separate browser profiles or devices for distinct players.
 
 ## Automated checks
 
 ```sh
 npm test             # pure game-state unit tests
-npm run test:rules   # Firebase Emulator rules and concurrent buzzer tests
+npm run test:rules   # Firebase Emulator rules, concurrent buzzes and unique player names
 npm run build        # TypeScript check and Vite production bundle
 npm run preview      # preview the latest dist bundle (keep emulators running for demo builds)
 ```
@@ -85,10 +80,10 @@ To keep using the local emulators after configuring production, leave the develo
 ## Implementation notes
 
 - **src/game.ts** — pure game state machine, eligibility, scoring, reversible host actions and results.
-- **src/firebase.ts** — anonymous identity, game creation, code reservation, realtime subscriptions, presence, transactions and persistence.
+- **src/firebase.ts** — anonymous identity, game creation, join-code and player-name reservations, player name changes, realtime subscriptions, presence, transactions and persistence.
 - **src/main.ts** — routes and views for the host, player, display and results, plus QR codes and optional audio/wake lock.
 - **src/style.css** — responsive styles.
-- **database.rules.json** — deny-by-default rules, scoped reads, host authority and server-validated buzz writes.
+- **database.rules.json** — deny-by-default rules, scoped reads, host authority, unique player-name reservations and server-validated buzz writes.
 - **tests/** — game state and Firebase rule checks.
 
 ### Behaviour and design decisions
@@ -98,7 +93,7 @@ To keep using the local emulators after configuring production, leave the develo
 - Dismiss Buzz records the accepted buzz for buzzing statistics, but does not count as an answer or change scores/eligibility. Restart Question discards all previous attempts in that question; Next Question retains earlier answers but does not award extra points. Undo restores the last host action unless a subsequent buzz has been accepted. Undo is single-level.
 - Team points from a final-competitor answer without a buzz belong to the team only (not attributed to an arbitrary individual). Individual contributions credit answers to the accepted buzzer.
 - Player names are unique within a game irrespective of case or surrounding whitespace, including disconnected players. Host removal in the lobby releases the name; a player who simply leaves keeps their reservation and rejoining restores their identity. New games use atomic name reservations. Players can change their own name in the lobby or during play, keeping their identity, team, scores and attempts. The previous reservation is released atomically; names are locked once the game ends. Existing games created before this feature can continue with existing players, but cannot accept new players; create a new game to enable name uniqueness.
-- Players joining mid-game in individual mode become eligible next question; players joining an existing eligible team may buzz for the team immediately. Settings and roster management are limited to the lobby. Leave game disconnects that browser tab and returns to the home page without deleting player membership, scores or attempts. Rejoining the same room on the same browser profile restores their existing player, even when mid-game joining is disabled. Disconnected competitors remain eligible and count towards the roster; the host can remove absent players in the lobby or advance a question during gameplay. A team is shown as offline only if none of its members are connected.
+- Players joining mid-game in individual mode become eligible next question; players joining an existing eligible team may buzz for the team immediately. Host settings and roster management are limited to the lobby. Leave game disconnects that browser tab and returns to the home page without deleting player membership, scores or attempts. Rejoining the same room on the same browser profile restores their existing player, even when mid-game joining is disabled. Disconnected competitors remain eligible and count towards the roster; the host can remove absent players in the lobby or advance a question during gameplay. A team is shown as offline only if none of its members are connected.
 - A game expires 48 hours after creation. Expired games are denied by read/write rules. Codes can be reclaimed when expired. The host's browser removes its expired games and obsolete code records upon creating a subsequent game; for rooms whose hosts never return, periodically remove expired entries under `games` and `codes` in Firebase Console. Spark has no scheduled Cloud Functions; there is intentionally no automatic server-side purge.
 - The invite code grants access to the opaque game URL. Anyone with that URL can read game state (after anonymous authentication), including the display, but only joined competitors can buzz and only the creator can judge. The interface intentionally does not show another player's active buzzer on competitor screens; this is presentation privacy, not cryptographic secrecy. Do not store private question/answer content in game data. The host is the trusted quiz administrator.
 - Display is read-only in its UI; opening its URL does not confer permissions. A host using the same browser retains their normal host Firebase identity. The host link is not a transferable credential; losing browser auth storage loses host authority. Use a trustworthy browser and keep its data until the game is over.
