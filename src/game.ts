@@ -8,18 +8,18 @@ export interface Team { name: string; nameKey?: string }
 export type Players = Record<string, Player>;
 export type Teams = Record<string, Team>;
 export interface Competitor { name: string; id: string }
-export interface Buzz { playerId: string; competitorId: string; generation: number; answerStartedAt?: number; answerDurationMs?: number }
+export interface Buzz { playerId: string; competitorId: string; generation: number; answerStartedAt?: number; answerDurationMs?: number; acceptedAt?: number }
 export interface Attempt { question: number; competitorId: string; playerId?: string; result: 'correct' | 'incorrect' | 'dismissed'; buzzed: boolean; points: number }
 export interface StateCore {
   phase: Phase; question: number; completed: number; generation: number;
   competitors?: Record<string, Competitor>; excluded?: Record<string, true>;
   buzz?: Buzz; finalCompetitor?: string; resumePhase?: 'open' | 'final';
   attempts?: Record<string, Attempt>;
-  pausedAnswerMs?: number;
+  pausedAnswerMs?: number; activityAt?: number;
   judgement?: { competitorId: string; result: 'correct' | 'incorrect' };
 }
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
-export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; nameIndexVersion?: 1; playerNames?: Record<string, string>; teamNameIndexVersion?: 1; teamNames?: Record<string, string>; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>>; displays?: Record<string, DisplayConnection> }
+export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; timeoutVersion?: 1; activityAt?: number; offlineAt?: number; nameIndexVersion?: 1; playerNames?: Record<string, string>; teamNameIndexVersion?: 1; teamNames?: Record<string, string>; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>>; displays?: Record<string, DisplayConnection> }
 export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'reopen' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
 export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, answerTimeSeconds: 0, skipFinalBuzz: true, midGameJoin: false, sound: true, displayAnimations: true, gameSoundEffects: true, countdownSoundEffects: true };
 // Encode RTDB-forbidden key characters without losing punctuation or introducing aliases.

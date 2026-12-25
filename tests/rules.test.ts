@@ -681,3 +681,89 @@ describe('closing an unstarted lobby',()=>{
   expect((await get(ref(db('host'),codePath))).exists()).toBe(false);
  });
 });
+
+describe('logical game timeouts',()=>{
+ const codePath='codes/123456';
+ const age=async(changes:Record<string,unknown>)=>env.withSecurityRulesDisabled(async ctx=>{
+  await update(ref(ctx.database(),path),changes);
+ });
+ async function room(started=false){
+  const g=game();g.settings.mode='individual';g.timeoutVersion=1;
+  await assertSucceeds(set(ref(db('host'),path),{...g,activityAt:serverTimestamp(),offlineAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(db('host'),codePath),{gameId:id,owner:'host',expiresAt:g.expiresAt}));
+  await assertSucceeds(set(ref(db('host'),path+'/presence/host/tab'),true));
+  for(const [uid,name] of [['a','Alice'],['b','Bob']]){
+   await assertSucceeds(update(ref(db(uid),path),{
+    [`players/${uid}`]:{name,nameKey:playerNameKey(name),joinedAt:Date.now()},
+    [`playerNames/${playerNameKey(name)}`]:uid,activityAt:serverTimestamp()
+   }));
+  }
+  const current=(await get(ref(db('host'),path))).val() as Game;
+  if(started){
+   current.state=transition(current.state,'start',current);
+   await assertSucceeds(set(ref(db('host'),path+'/state'),{...current.state,activityAt:serverTimestamp()}));
+  }
+  return current;
+ }
+ it('uses the last disconnect, ignores displays, and prohibits revival after five minutes offline',async()=>{
+  await room();
+  await assertSucceeds(set(ref(db('a'),path+'/presence/a/tab'),true));
+  await assertSucceeds(update(ref(db('host'),path),{'presence/host/tab':null,offlineAt:serverTimestamp()}));
+  // A player still connected keeps the offline timer from closing the room.
+  await age({createdAt:Date.now()-600000,offlineAt:Date.now()-600000});
+  await assertFails(remove(ref(db('viewer'),path)));
+  await assertSucceeds(update(ref(db('a'),path),{'presence/a/tab':null,offlineAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(db('a'),path+'/presence/a/new'),true));
+  await assertSucceeds(update(ref(db('a'),path),{'presence/a/new':null,offlineAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(db('tv'),path+'/displays/'+'a'.repeat(32)),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(db('tv'),path+'/displays/'+'a'.repeat(32)+'/online'),true));
+  await age({offlineAt:Date.now()-300001});
+  await assertFails(set(ref(db('host'),path+'/presence/host/return'),true));
+  await assertFails(set(ref(db('a'),path+'/offlineAt'),serverTimestamp()));
+  await assertFails(set(ref(db('host'),path+'/settings/correctPoints'),5));
+  await assertSucceeds(remove(ref(db('tv'),path)));
+  await assertSucceeds(remove(ref(db('tv'),codePath)));
+ });
+ it('keeps a timed-out started game readable for results, blocks writes and permits PIN reassignment',async()=>{
+  const g=await room(true);
+  await age({createdAt:Date.now()-1800001,activityAt:Date.now()-1800001,'state/activityAt':Date.now()-1800001});
+  await assertFails(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'a',generation:g.state.generation,acceptedAt:serverTimestamp()}));
+  await assertFails(set(ref(db('host'),path+'/state/activityAt'),serverTimestamp()));
+  await assertFails(set(ref(db('host'),path+'/activityAt'),serverTimestamp()));
+  await assertFails(remove(ref(db('viewer'),path)));
+  expect((await get(ref(db('host'),path))).val().state.phase).toBe('open');
+  const fresh={...game(),owner:'other',timeoutVersion:1};
+  await assertSucceeds(set(ref(db('other'),'games/new-room'),{...fresh,activityAt:serverTimestamp(),offlineAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(db('other'),codePath),{gameId:'new-room',owner:'other',expiresAt:fresh.expiresAt}));
+  await assertFails(remove(ref(db('host'),codePath)));
+ });
+ it('resets on an accepted buzz but not on an invalid buzz or spectator activity',async()=>{
+  const g=await room(true);
+  await age({createdAt:Date.now()-1790000,activityAt:Date.now()-1790000,'state/activityAt':Date.now()-1790000});
+  await assertFails(set(ref(db('viewer'),path+'/activityAt'),serverTimestamp()));
+  await assertFails(set(ref(db('a'),path+'/activityAt'),serverTimestamp()));
+  const buzz={playerId:'a',competitorId:'a',generation:g.state.generation};
+  await assertFails(set(ref(db('a'),path+'/state/buzz'),buzz));
+  await assertFails(set(ref(db('a'),path+'/state/buzz'),{...buzz,acceptedAt:Date.now()+60000}));
+  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{...buzz,acceptedAt:serverTimestamp()}));
+  await age({createdAt:Date.now()-1800001,activityAt:Date.now()-1800001,'state/activityAt':Date.now()-1800001});
+  await assertSucceeds(update(ref(db('host'),path),{'settings/correctPoints':3,activityAt:serverTimestamp()}));
+  await assertFails(remove(ref(db('viewer'),codePath)));
+ });
+ it('registers an on-disconnect update before presence and records the server disconnect time',async()=>{
+  const g=game();g.timeoutVersion=1;
+  const host=db('host');
+  await assertSucceeds(set(ref(host,path),{...g,activityAt:serverTimestamp(),offlineAt:serverTimestamp()}));
+  await age({offlineAt:Date.now()-10000});
+  await assertSucceeds(onDisconnect(ref(host,path)).update({'presence/host/tab':null,offlineAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(host,path+'/presence/host/tab'),true));
+  goOffline(host);
+  try{
+   await vi.waitFor(async()=>{
+    const snapshot=(await get(ref(db('viewer'),path))).val() as Game;
+    expect(snapshot.presence).toBeUndefined();
+    expect(snapshot.offlineAt).toBeGreaterThan(Date.now()-8000);
+   },{timeout:7000,interval:100});
+  }finally{goOnline(host);}
+ });
+});

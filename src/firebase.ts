@@ -1,6 +1,7 @@
 import { randomId } from './id';
+import { timeoutReason } from './game-timeout';
 import type { DisplayConnection } from './display-presence';
-import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, lobbyCandidates, forgetGame, type HostedGame } from './history';
+import { hasGuest, recentGames, markParticipated, hideGame, lobbyCandidates, forgetGame, type HostedGame } from './history';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, serverTimestamp, type Unsubscribe } from 'firebase/database';
@@ -56,13 +57,31 @@ export function rememberParticipation(id: string, game: Game, uid: string) {
 export function hideHostedRoom(id: string, uid: string) {
   if (!store(hideGame(saved(), id, uid))) throw new Error('Could not update recent games in this browser.');
 }
+// Safe to call from any connected client: rules independently check expiry.
+// Delete only unstarted lobbies; keep started games for the existing history window.
+export async function cleanupTimedOutGame(id: string, game: Game): Promise<void> {
+  if (!timeoutReason(game, now())) return;
+  if (game.state.phase === 'lobby') {
+    await remove(roomRef(id));
+    const user = await identity();
+    if (game.owner === user.uid) store(forgetGame(saved(),id,user.uid));
+  }
+  const mapping=(await get(codeRef(game.code))).val();
+  if(mapping?.gameId===id)await runTransaction(codeRef(game.code), value => value==null || value.gameId === id ? null : undefined, {applyLocally:false});
+}
 export async function refreshHostedRooms(uid: string) {
-  // Backfill old entries and catch a guest who joined while the host was away.
-  await Promise.all(pendingGames(saved(), uid, now()).map(async r => {
+  // Also remove abandoned lobbies from recent history if another device cleaned them up.
+  await Promise.all(saved().filter(r=>r.owner===uid && r.expiresAt>now()).map(async r => {
     try {
       const game = (await get(roomRef(r.id))).val() as Game | null;
-      if (game) rememberParticipation(r.id, game, uid);
-    } catch { /* offline, expired or deleted rooms stay hidden */ }
+      if (game) {
+        if (timeoutReason(game,now())) await cleanupTimedOutGame(r.id,game).catch(()=>{});
+        if (game.state.phase !== 'lobby' || !timeoutReason(game,now())) rememberParticipation(r.id,game,uid);
+      }
+    } catch(e) {
+      // Only unreadable/deleted rooms are removed; network failures do not erase history.
+      if (/permission.denied/i.test(String(e))) store(forgetGame(saved(),r.id,uid));
+    }
   }));
 }
 async function cleanExpired(uid: string) {
@@ -102,6 +121,7 @@ export async function createOrResumeGame(): Promise<{id:string;resumed:boolean}>
   for (const candidate of lobbyCandidates(saved(),user.uid,now())) {
     try {
       const game = (await get(roomRef(candidate.id))).val() as Game | null;
+      if (game && timeoutReason(game,now())) { await cleanupTimedOutGame(candidate.id,game); continue; }
       if (game?.owner === user.uid && game.expiresAt > now() && game.state.phase === 'lobby') {
         return {id:candidate.id,resumed:true};
       }
@@ -120,10 +140,25 @@ export async function createGame(): Promise<string> {
     const id = randomId();
     const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
     const createdAt = now(), expiresAt = createdAt + 48 * 60 * 60 * 1000;
-    const game: Game = { owner: user.uid, code, createdAt, expiresAt, nameIndexVersion: 1, teamNameIndexVersion: 1, settings: { ...defaults }, state: initialState() };
-    await set(roomRef(id), game);
+    const game: Game = { owner: user.uid, code, createdAt, expiresAt, timeoutVersion: 1, nameIndexVersion: 1, teamNameIndexVersion: 1, settings: { ...defaults }, state: initialState() };
+    await set(roomRef(id), { ...game, activityAt: serverTimestamp(), offlineAt: serverTimestamp() });
     try {
-      const claim = await runTransaction(codeRef(code), value => !value || value.expiresAt <= now() ? { gameId: id, owner: user.uid, expiresAt } : undefined, { applyLocally: false });
+      // Reclaim an expired room even if its owner never comes back.
+      const previous = (await get(codeRef(code))).val();
+      let reclaimId: string | undefined;
+      if (previous?.gameId && previous.expiresAt > now()) {
+        try {
+          const old = (await get(roomRef(previous.gameId))).val() as Game | null;
+          if (old && timeoutReason(old,now())) {
+            await cleanupTimedOutGame(previous.gameId,old);
+            reclaimId=previous.gameId;
+          } else if (!old) reclaimId=previous.gameId;
+        } catch(e) {
+          if (/permission.denied/i.test(String(e))) reclaimId=previous.gameId;
+          else throw e;
+        }
+      }
+      const claim = await runTransaction(codeRef(code), value => !value || value.expiresAt <= now() || (reclaimId && value.gameId===reclaimId) ? { gameId: id, owner: user.uid, expiresAt } : undefined, { applyLocally: false });
       if (claim.committed) { store([...saved(), { id, code, expiresAt, owner: user.uid, participated: false }]); return id; }
     } catch (e) { await remove(roomRef(id)); throw e; }
     await remove(roomRef(id));
@@ -135,10 +170,18 @@ export async function findGame(code: string): Promise<string> {
   if (!/^\d{6}$/.test(code)) throw new Error('Enter a six-digit game code.');
   const value = (await get(codeRef(code))).val();
   if (!value || value.expiresAt <= now()) throw new Error('Game not found or expired.');
+  let game: Game | null;
+  try { game=(await get(roomRef(value.gameId))).val() as Game | null; }
+  catch(e) { if (/permission.denied/i.test(String(e))) throw new Error('Game not found or expired.'); throw e; }
+  if (!game) throw new Error('Game not found or expired.');
+  if (timeoutReason(game,now())) {
+    await cleanupTimedOutGame(value.gameId,game).catch(()=>{});
+    throw new Error('Game closed or expired.');
+  }
   return value.gameId;
 }
 function checkPlayerAdmission(g: Game, uid: string): 'open' | 'existing' {
-  if (g.expiresAt <= now()) throw new Error('This game has expired.');
+  if (g.expiresAt <= now() || timeoutReason(g,now())) throw new Error('This game has expired.');
   const admission = playerAdmission(g,uid);
   if (admission === 'host') throw new Error('You are the host. Use another browser profile or device to join as a player.');
   if (admission === 'closed') throw new Error(joiningClosedMessage(g));
@@ -180,6 +223,7 @@ export async function pairableGames(): Promise<HostedGame[]> {
   const available = await Promise.all(entries.map(async r => {
     try {
       const g = (await get(roomRef(r.id))).val() as Game | null;
+      if (g && timeoutReason(g,now())) { await cleanupTimedOutGame(r.id,g); return undefined; }
       return g?.owner === user.uid && g.expiresAt > now() && g.state.phase !== 'ended' ? r : undefined;
     } catch { return undefined; }
   }));
@@ -189,7 +233,7 @@ export async function connectDisplay(token: string, gameId: string) {
   if (!/^[a-f0-9]{32}$/.test(token)) throw new Error('Invalid display pairing link.');
   const user = await identity();
   const g = (await get(roomRef(gameId))).val() as Game | null;
-  if (!g || g.owner !== user.uid || g.expiresAt <= now() || g.state.phase === 'ended') {
+  if (!g || g.owner !== user.uid || g.expiresAt <= now() || timeoutReason(g,now()) || g.state.phase === 'ended') {
     throw new Error('Only the host of an active game can pair a display.');
   }
   try { await set(pairRef(token, 'gameId'), gameId); }
@@ -214,7 +258,8 @@ export async function join(id: string, name: string, teamId?: string) {
     // Both records are committed together; Firebase rules prevent concurrent duplicate claims.
     await update(roomRef(id), {
       [`players/${user.uid}`]: { name, nameKey, joinedAt: now(), ...(teamId ? { teamId } : {}) },
-      [`playerNames/${nameKey}`]: user.uid
+      [`playerNames/${nameKey}`]: user.uid,
+      activityAt: serverTimestamp()
     });
   } catch (error) {
     // A concurrent join may have won after our initial read.
@@ -238,7 +283,8 @@ export async function changePlayerName(id: string, name: string) {
   const owner = game.playerNames?.[nameKey];
   if (owner && owner !== user.uid) throw new Error('That name is already in use. Please choose another.');
   if (player.name === name) return;
-  const changes: Record<string, string | null> = {
+  const changes: Record<string, string | null | ReturnType<typeof serverTimestamp>> = {
+    activityAt: serverTimestamp(),
     [`players/${user.uid}/name`]: name,
     [`players/${user.uid}/nameKey`]: nameKey
   };
@@ -265,19 +311,42 @@ export async function changePlayerTeam(id: string, teamId: string) {
   if (game.state.phase !== 'lobby') throw new Error('Teams can only be changed before the game starts.');
   if (game.settings.mode !== 'teams' || !teamId || !game.teams?.[teamId]) throw new Error('Choose an existing team.');
   if (player.teamId === teamId) return;
-  await set(roomRef(id, `players/${user.uid}/teamId`), teamId);
+  await update(roomRef(id), {[`players/${user.uid}/teamId`]: teamId, activityAt: serverTimestamp()});
 }
+const presenceSessions = new Map<string,symbol>();
 export function presence(id: string, uid: string): () => void {
-  const connection = roomRef(id, `presence/${uid}/${randomId()}`);
-  let stopped = false;
+  const key = `presence/${uid}/${randomId()}`, connection = roomRef(id,key), room=roomRef(id);
+  const disconnect = onDisconnect(room);
+  const offline = () => ({[key]:null, offlineAt:serverTimestamp()});
+  const session=Symbol();presenceSessions.set(id,session);
+  let stopped = false, registered = false, epoch = 0, transportUp=false;
+  async function leaveAndCancel() {
+    await update(room,offline());
+    await onDisconnect(connection).cancel();
+    if(!presenceSessions.has(id))await onDisconnect(roomRef(id,'offlineAt')).cancel();
+  }
   const unsubscribe = monitorConnection(async online => {
+    const current=++epoch;transportUp=online;
     if (!online || stopped) return;
     try {
-      await onDisconnect(connection).remove();
-      if (!stopped) await set(connection, true);
-    } catch { /* membership may have been removed */ }
+      // Register the atomic disconnect before writing the online marker.
+      await disconnect.update(offline());
+      if (stopped || current!==epoch) {
+        if (stopped && transportUp) await leaveAndCancel().catch(()=>{});
+        return;
+      }
+      registered = true;
+      await set(connection, true);
+    } catch { /* room may have closed or membership may have been removed */ }
   });
-  return () => { stopped = true; unsubscribe(); void remove(connection).catch(() => {}); };
+  return () => {
+    stopped = true; epoch++;unsubscribe();
+    if(presenceSessions.get(id)===session)presenceSessions.delete(id);
+    if (registered && transportUp) {
+      // Keep the onDisconnect fallback until the explicit leave is acknowledged.
+      void leaveAndCancel().catch(()=>{});
+    }
+  };
 }
 // Each read-only display gets its own game-scoped connection, even if tabs share an auth UID.
 export function trackDisplay(id: string, uid: string, onRemoved: () => void, onError: () => void) {
@@ -315,7 +384,7 @@ export async function removeDisplay(id: string, displayId: string) {
   if(!/^[a-f0-9]{32}$/.test(displayId))throw new Error('Invalid display.');
   await set(roomRef(id,`displays/${displayId}/removed`),true);
 }
-export async function saveSettings(id: string, settings: Partial<Settings>) { await update(roomRef(id, 'settings'), settings); }
+export async function saveSettings(id: string, settings: Partial<Settings>) { await update(roomRef(id), {...Object.fromEntries(Object.entries(settings).map(([k,v])=>['settings/'+k,v])), activityAt:serverTimestamp()}); }
 export async function addTeam(id: string, name: string, teamId?: string) {
   name = name.trim();
   const nameKey = teamNameKey(name);
@@ -329,7 +398,8 @@ export async function addTeam(id: string, name: string, teamId?: string) {
   const owner = game.teamNames?.[nameKey];
   if (owner && owner !== tid) throw new Error('That team name is already in use. Please choose another.');
   if (previous?.name === name) return;
-  const changes: Record<string, string | { name: string; nameKey: string } | null> = {
+  const changes: Record<string, string | { name: string; nameKey: string } | null | ReturnType<typeof serverTimestamp>> = {
+    activityAt:serverTimestamp(),
     [`teams/${tid}`]: { name, nameKey }
   };
   if (previous?.nameKey !== nameKey) {
@@ -353,24 +423,25 @@ export async function removeTeam(id: string, teamId: string) {
   if (!game || !team) return;
   if (game.teamNameIndexVersion !== 1 || !team.nameKey) throw new Error('This game was created before unique team names were introduced. Create a new game to manage teams.');
   if (game.state.phase !== 'lobby') throw new Error('Teams can only be changed before the game starts.');
-  await update(roomRef(id), { [`teams/${teamId}`]: null, [`teamNames/${team.nameKey}`]: null });
+  await update(roomRef(id), { [`teams/${teamId}`]: null, [`teamNames/${team.nameKey}`]: null, activityAt:serverTimestamp() });
 }
 export async function removePlayer(id: string, uid: string) {
   const player = (await get(roomRef(id, `players/${uid}`))).val() as { nameKey?: string } | null;
   if (!player) return;
   await update(roomRef(id), {
     [`players/${uid}`]: null,
+    [`presence/${uid}`]: null, offlineAt:serverTimestamp(), activityAt:serverTimestamp(),
     ...(player.nameKey ? { [`playerNames/${player.nameKey}`]: null } : {})
   });
 }
 export async function movePlayer(id: string, uid: string, _player: { name: string; joinedAt: number }, teamId: string) {
-  await set(roomRef(id, `players/${uid}/teamId`), teamId);
+  await update(roomRef(id), {[`players/${uid}/teamId`]:teamId, activityAt:serverTimestamp()});
 }
 export async function buzz(id: string, game: Game, uid: string, retrySettingsChange = true): Promise<boolean> {
   const player = game.players?.[uid];
   if (!canBuzz(game.state, uid, player, game.settings)) return false;
   const duration = answerDurationMs(game.settings);
-  const value = { playerId: uid, competitorId: competitorId(uid, player!, game.settings)!, generation: game.state.generation,
+  const value = { playerId: uid, competitorId: competitorId(uid, player!, game.settings)!, generation: game.state.generation, acceptedAt:serverTimestamp(),
     ...(duration ? { answerStartedAt: serverTimestamp(), answerDurationMs: duration } : {}) };
   try {
     const result = await runTransaction(roomRef(id, 'state/buzz'), current => current == null ? value : undefined, { applyLocally: false });
@@ -395,7 +466,7 @@ export async function hostAction(id: string, game: Game, action: Action) {
     // A retry may only operate on the exact state the host saw.
     if (current.generation !== game.state.generation || current.buzz?.playerId !== game.state.buzz?.playerId) return undefined;
     const time = now();
-    try { return transition(current, action, game, time); } catch (e) { failure = e; return undefined; }
+    try { return { ...transition(current, action, game, time), activityAt:serverTimestamp() }; } catch (e) { failure = e; return undefined; }
   }, { applyLocally: false });
   if (failure) throw failure;
   if (!result.committed) throw new Error('The game changed. Review the current state and try again.');

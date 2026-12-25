@@ -1,3 +1,4 @@
+import { timeoutReason, timeoutMessage, finalTimeoutResults } from './game-timeout';
 import './style.css';
 import QRCode from 'qrcode';
 import { defaults, joiningOpen, joiningClosedMessage, playerAdmission, canBuzz, canUndo, competitorId, eligible, roster, statistics, buzzAnswerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
@@ -273,6 +274,24 @@ function returnFromClosedLobby() {
   notice='This lobby is no longer available. Ask the host for a new game code.';
   render();
 }
+let timeoutCleanupRoom = '';
+function handleGameTimeout(g: Game): boolean {
+  const reason=timeoutReason(g,api.now());
+  if(!reason)return false;
+  if(timeoutCleanupRoom!==id){
+    timeoutCleanupRoom=id;
+    void api.cleanupTimedOutGame(id,g).catch(()=>{ /* next access can retry */ });
+  }
+  if(role==='stats' && g.state.phase!=='lobby'){
+    notice=timeoutMessage(reason);return false;
+  }
+  if(role==='display' && document.fullscreenElement && document.exitFullscreen)
+    void document.exitFullscreen().catch(()=>{});
+  const route=role==='host' && g.state.phase!=='lobby'?'/stats/'+id:'/';
+  replaceRoute(route);
+  notice=timeoutMessage(reason);render();
+  return true;
+}
 function wasGuestInLobby(): boolean {
   return !!game && game.state.phase==='lobby' && (role==='player' || role==='display');
 }
@@ -381,6 +400,7 @@ function startRoomWatch() {
         if (game) recovery.roomReady(Date.now()); else recovery.roomUnavailable();
         connected = recovery.ready;
       }
+      if (game && connected && handleGameTimeout(game)) return;
       if (!isHostLobby()) settingsEdits.discard('mode');
       if (!canEditGameSettings() && (settingsEdits.pending || settingsSaving)) resetSettingsEdits();
       if (!game || game.state.phase !== 'lobby' || game.settings.mode !== 'teams' || !game.players?.[uid]) { teamEditorOpen = false; draftTeamChange = ''; }
@@ -411,7 +431,7 @@ function startRoomWatch() {
 }
 async function loadRoute() {
   const wasDisplayFlow = isDisplayFlow();
-  resetSettingsEdits(closingLobbyEpoch!==routeEpoch); liveSettingsOpen=false; const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  resetSettingsEdits(closingLobbyEpoch!==routeEpoch); liveSettingsOpen=false; timeoutCleanupRoom=''; const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
     : (path === 'display' && !gameId) || path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
@@ -655,7 +675,7 @@ function render() {
   else if (role==='pair') content=confirmPair();
   else if (!game) content='<section class="panel narrow"><h1>Game unavailable</h1><a href="/" data-nav="/" class="button">Back to home</a></section>';
   else if (role==='host') content=game.state.phase==='lobby'?hostLobby(game):game.state.phase==='ended'?results(game,true):hostGame(game);
-  else if (role==='stats') content=results(game,false);
+  else if (role==='stats') content=results(timeoutReason(game,api.now()) ? finalTimeoutResults(game,api.now()) : game,false);
   else if (role==='player') content=playerView(game);
   else content=displayView(game);
   app.innerHTML = shell(content, role==='display'?'display-container':role==='player'?'player-container':'');
@@ -941,5 +961,5 @@ setInterval(()=>{
     pairExpired=true;unwatch?.();disposePair();render();
   }
 },1000);
-setInterval(()=>{if(game && game.expiresAt<=api.now()){game=null;resetEffects();error='This game has expired.';roomToWatch=undefined;stopRoomWatch();recovery.roomUnavailable();connected=recovery.ready;setPresence();render();}},1000);
+setInterval(()=>{if(game && connected && timeoutReason(game,api.now()) && (role!=='stats' || game.state.phase==='lobby' || timeoutCleanupRoom!==id)){if(handleGameTimeout(game))return;render();}if(game && game.expiresAt<=api.now()){game=null;resetEffects();error='This game has expired.';roomToWatch=undefined;stopRoomWatch();recovery.roomUnavailable();connected=recovery.ready;setPresence();render();}},1000);
 void loadRoute();
