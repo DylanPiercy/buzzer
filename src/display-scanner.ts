@@ -5,19 +5,23 @@ export function displayPairToken(input: string, origin: string): string | undefi
     const url = new URL(value);
     if (url.origin !== origin || url.username || url.password || url.search || url.hash) return undefined;
     return /^\/pair\/([a-f0-9]{32})\/?$/.exec(url.pathname)?.[1];
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }
 
 export function startDisplayScanner(
   video: HTMLVideoElement,
   onResult: (value: string) => void,
-  onStatus: (message: string, preview: boolean) => void
+  onStatus: (message: string, preview: boolean) => void,
 ): () => void {
-  let stopped = false, stream: MediaStream | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false,
+    stream: MediaStream | undefined,
+    timer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     stopped = true;
     if (timer !== undefined) clearTimeout(timer);
-    stream?.getTracks().forEach(track => track.stop());
+    stream?.getTracks().forEach((track) => track.stop());
     video.srcObject = null;
   };
   const unavailable = (message: string) => {
@@ -36,9 +40,12 @@ export function startDisplayScanner(
       if (stopped) return;
       const camera = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false
+        audio: false,
       });
-      if (stopped) { camera.getTracks().forEach(track => track.stop()); return; }
+      if (stopped) {
+        camera.getTracks().forEach((track) => track.stop());
+        return;
+      }
       stream = camera;
       video.srcObject = stream;
       await video.play();
@@ -55,7 +62,8 @@ export function startDisplayScanner(
             const width = Math.max(1, Math.round(video.videoWidth * scale));
             const height = Math.max(1, Math.round(video.videoHeight * scale));
             if (canvas.width !== width || canvas.height !== height) {
-              canvas.width = width; canvas.height = height;
+              canvas.width = width;
+              canvas.height = height;
             }
             context.drawImage(video, 0, 0, width, height);
             const pixels = context.getImageData(0, 0, width, height);

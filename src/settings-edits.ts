@@ -2,8 +2,22 @@ import type { Settings } from './game';
 
 export type SettingKey = keyof Settings;
 export type SettingRaw = string | boolean;
-const keys: SettingKey[] = ['mode', 'correctPoints', 'incorrectPoints', 'eliminateOnIncorrect', 'answerTimeSeconds', 'skipFinalBuzz', 'midGameJoin', 'sound', 'displayAnimations', 'gameSoundEffects', 'countdownSoundEffects'];
-export function isSettingKey(key: string): key is SettingKey { return keys.includes(key as SettingKey); }
+const keys: SettingKey[] = [
+  'mode',
+  'correctPoints',
+  'incorrectPoints',
+  'eliminateOnIncorrect',
+  'answerTimeSeconds',
+  'skipFinalBuzz',
+  'midGameJoin',
+  'sound',
+  'displayAnimations',
+  'gameSoundEffects',
+  'countdownSoundEffects',
+];
+export function isSettingKey(key: string): key is SettingKey {
+  return keys.includes(key as SettingKey);
+}
 
 function parse(key: SettingKey, raw: SettingRaw): string | number | boolean | undefined {
   if (key === 'mode') return raw === 'individual' || raw === 'teams' ? raw : undefined;
@@ -17,8 +31,14 @@ function parse(key: SettingKey, raw: SettingRaw): string | number | boolean | un
   }
   return typeof raw === 'boolean' ? raw : undefined;
 }
-interface Edit { raw: SettingRaw; value: string | number | boolean | undefined }
-interface Batch { patch: Partial<Settings>; entries: Map<SettingKey, Edit> }
+interface Edit {
+  raw: SettingRaw;
+  value: string | number | boolean | undefined;
+}
+interface Batch {
+  patch: Partial<Settings>;
+  entries: Map<SettingKey, Edit>;
+}
 
 /** Track changes per field. A write acknowledgement cannot discard a newer edit. */
 export class SettingsEdits {
@@ -33,7 +53,9 @@ export class SettingsEdits {
     const edit = this.edits.get(key);
     return !!edit && edit.value === undefined;
   }
-  get hasInvalid(): boolean { return [...this.edits.values()].some(edit => edit.value === undefined); }
+  get hasInvalid(): boolean {
+    return [...this.edits.values()].some((edit) => edit.value === undefined);
+  }
   get validationMessage(): string | undefined {
     if (this.invalid('incorrectPoints')) {
       const raw = this.value('incorrectPoints', '');
@@ -45,10 +67,15 @@ export class SettingsEdits {
     if (this.hasInvalid) return 'Check the invalid game setting.';
     return undefined;
   }
-  discard(key: SettingKey) { this.edits.delete(key); }
-  get pending(): boolean { return this.edits.size > 0; }
+  discard(key: SettingKey) {
+    this.edits.delete(key);
+  }
+  get pending(): boolean {
+    return this.edits.size > 0;
+  }
   batch(): Batch {
-    const patch: Partial<Settings> = {}, entries = new Map<SettingKey, Edit>();
+    const patch: Partial<Settings> = {},
+      entries = new Map<SettingKey, Edit>();
     for (const [key, edit] of this.edits) {
       if (edit.value === undefined) continue;
       Object.assign(patch, { [key]: edit.value });

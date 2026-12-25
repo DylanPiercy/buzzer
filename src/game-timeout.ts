@@ -9,10 +9,14 @@ export type TimeoutReason = 'inactive' | 'offline';
 // Existing rooms without timeoutVersion keep their original 48-hour lifetime.
 export function timeoutReason(game: Game, now: number): TimeoutReason | undefined {
   if (game.timeoutVersion !== 1) return undefined;
-  const lastActivity = Math.max(game.createdAt, game.activityAt ?? 0,
-    game.state.activityAt ?? 0, game.state.buzz?.acceptedAt ?? 0);
+  const lastActivity = Math.max(
+    game.createdAt,
+    game.activityAt ?? 0,
+    game.state.activityAt ?? 0,
+    game.state.buzz?.acceptedAt ?? 0,
+  );
   if (now - lastActivity >= inactivityMs) return 'inactive';
-  const present = Object.values(game.presence ?? {}).some(connections => Object.keys(connections).length > 0);
+  const present = Object.values(game.presence ?? {}).some((connections) => Object.keys(connections).length > 0);
   if (!present && now - Math.max(game.createdAt, game.offlineAt ?? 0) >= offlineMs) return 'offline';
   return undefined;
 }
@@ -28,9 +32,14 @@ export function timeoutMessage(reason: TimeoutReason): string {
 export function finalTimeoutResults(game: Game, now: number): Game {
   if (game.state.phase === 'lobby' || game.state.phase === 'ended') return game;
   // Final timing cannot grow each time someone looks at an already expired game.
-  const lastActivity=Math.max(game.createdAt,game.activityAt ?? 0,game.state.activityAt ?? 0,game.state.buzz?.acceptedAt ?? 0);
-  const present=Object.values(game.presence ?? {}).some(c=>Object.keys(c).length>0);
-  const offlineDeadline=present?Infinity:Math.max(game.createdAt,game.offlineAt ?? 0)+offlineMs;
-  const deadline=game.timeoutVersion===1?Math.min(lastActivity+inactivityMs,offlineDeadline,now):now;
+  const lastActivity = Math.max(
+    game.createdAt,
+    game.activityAt ?? 0,
+    game.state.activityAt ?? 0,
+    game.state.buzz?.acceptedAt ?? 0,
+  );
+  const present = Object.values(game.presence ?? {}).some((c) => Object.keys(c).length > 0);
+  const offlineDeadline = present ? Infinity : Math.max(game.createdAt, game.offlineAt ?? 0) + offlineMs;
+  const deadline = game.timeoutVersion === 1 ? Math.min(lastActivity + inactivityMs, offlineDeadline, now) : now;
   return { ...game, state: transition(game.state, 'end', game, deadline) };
 }

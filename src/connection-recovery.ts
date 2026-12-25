@@ -9,7 +9,7 @@ export const connectionLabels: Record<ConnectionStatus, string> = {
   reconnecting: 'Reconnecting…',
   syncing: 'Synchronising…',
   restored: 'Connection restored',
-  connected: 'Connected'
+  connected: 'Connected',
 };
 
 /** A Firebase transport connection is not the same as a synchronised game. */
@@ -21,8 +21,12 @@ export class ConnectionRecovery {
   private lostAt = 0;
   private restoredUntil = 0;
 
-  get transportUp() { return this.online; }
-  get ready() { return this.online && !this.waitingForRoom; }
+  get transportUp() {
+    return this.online;
+  }
+  get ready() {
+    return this.online && !this.waitingForRoom;
+  }
 
   transport(online: boolean, now: number) {
     if (this.online === online) return;

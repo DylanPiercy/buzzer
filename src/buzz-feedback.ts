@@ -4,10 +4,12 @@ type VibrationDevice = { vibrate?: (pattern: number | number[]) => boolean };
 export function vibrateAcceptedBuzz(
   accepted: boolean,
   stillOnPlayerScreen: boolean,
-  device: VibrationDevice | undefined = typeof navigator !== 'undefined' ? navigator : undefined
+  device: VibrationDevice | undefined = typeof navigator !== 'undefined' ? navigator : undefined,
 ): void {
   if (!accepted || !stillOnPlayerScreen) return;
   try {
     if (typeof device?.vibrate === 'function') device.vibrate(80);
-  } catch { /* unsupported or restricted by the browser/device */ }
+  } catch {
+    /* unsupported or restricted by the browser/device */
+  }
 }

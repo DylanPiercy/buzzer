@@ -13,11 +13,13 @@ interface DialogOptions {
 }
 
 let dismissActive: (() => void) | undefined;
-export function dismissDialog() { dismissActive?.(); }
+export function dismissDialog() {
+  dismissActive?.();
+}
 
 function openDialog(options: DialogOptions): Promise<string | null> {
   if (dismissActive) return Promise.resolve(null);
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = document.createElement('dialog');
     dialog.className = 'buzzer-dialog' + (options.danger ? ' is-danger' : '');
@@ -80,7 +82,8 @@ function openDialog(options: DialogOptions): Promise<string | null> {
     const app = document.querySelector<HTMLElement>('#app');
     const previousInert = app?.hasAttribute('inert') ?? false;
     const bodyWasLocked = document.body.classList.contains('dialog-open');
-    let backdrop: HTMLElement | undefined, finished = false;
+    let backdrop: HTMLElement | undefined,
+      finished = false;
     let stopScanner: (() => void) | undefined;
     function finish(value: string | null) {
       if (finished) return;
@@ -89,7 +92,8 @@ function openDialog(options: DialogOptions): Promise<string | null> {
       dismissActive = undefined;
       document.removeEventListener('keydown', onKeyDown);
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
-      dialog.remove(); backdrop?.remove();
+      dialog.remove();
+      backdrop?.remove();
       if (!previousInert) app?.removeAttribute('inert');
       if (!bodyWasLocked) document.body.classList.remove('dialog-open');
       if (previous?.isConnected) previous.focus({ preventScroll: true });
@@ -101,7 +105,12 @@ function openDialog(options: DialogOptions): Promise<string | null> {
         finish(null);
       } else if (event.key === 'Tab') {
         // Native dialogs trap focus; this also covers older TV browsers using the fallback.
-        const controls = [close, ...(options.field ? [input] : []), ...(options.closeOnly ? [] : [cancel]), ...(options.scannerOrigin ? [] : [confirm])];
+        const controls = [
+          close,
+          ...(options.field ? [input] : []),
+          ...(options.closeOnly ? [] : [cancel]),
+          ...(options.scannerOrigin ? [] : [confirm]),
+        ];
         const index = controls.indexOf(document.activeElement as HTMLInputElement | HTMLButtonElement);
         if (index < 0 || (event.shiftKey && index === 0) || (!event.shiftKey && index === controls.length - 1)) {
           event.preventDefault();
@@ -112,21 +121,27 @@ function openDialog(options: DialogOptions): Promise<string | null> {
     dismissActive = () => finish(null);
     close.addEventListener('click', dismissActive);
     cancel.addEventListener('click', dismissActive);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); finish(null); });
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      finish(null);
+    });
     dialog.addEventListener('close', () => finish(null));
-    dialog.addEventListener('click', event => {
+    dialog.addEventListener('click', (event) => {
       if (event.target === dialog) finish(null); // Native backdrop click.
     });
     input.addEventListener('input', () => {
-      fieldError.hidden = true; input.removeAttribute('aria-invalid');
+      fieldError.hidden = true;
+      input.removeAttribute('aria-invalid');
     });
-    form.addEventListener('submit', event => {
+    form.addEventListener('submit', (event) => {
       event.preventDefault();
       if (options.scannerOrigin) return;
       if (options.field && !options.field.readOnly && !input.value.trim()) {
         fieldError.textContent = 'Enter a name to continue.';
         fieldError.hidden = false;
-        input.setAttribute('aria-invalid', 'true'); input.focus(); return;
+        input.setAttribute('aria-invalid', 'true');
+        input.focus();
+        return;
       }
       finish(options.field && !options.field.readOnly ? input.value.trim() : '');
     });
@@ -150,41 +165,57 @@ function openDialog(options: DialogOptions): Promise<string | null> {
     if (options.scannerOrigin) {
       scanner.hidden = false;
       cancel.focus();
-      stopScanner = startDisplayScanner(video, value => {
-        const token = displayPairToken(value, options.scannerOrigin!);
-        if (token) finish(token);
-        else if (scannerStatus.textContent !== 'That is not a Buzzer display QR code. Keep scanning.') {
-          scannerStatus.textContent = 'That is not a Buzzer display QR code. Keep scanning.';
-        }
-      }, (message, showPreview) => {
-        scannerStatus.textContent = message; preview.hidden = !showPreview;
-      });
-    } else if (options.field) { input.focus(); input.select(); }
-    else (options.closeOnly ? confirm : cancel).focus();
+      stopScanner = startDisplayScanner(
+        video,
+        (value) => {
+          const token = displayPairToken(value, options.scannerOrigin!);
+          if (token) finish(token);
+          else if (scannerStatus.textContent !== 'That is not a Buzzer display QR code. Keep scanning.') {
+            scannerStatus.textContent = 'That is not a Buzzer display QR code. Keep scanning.';
+          }
+        },
+        (message, showPreview) => {
+          scannerStatus.textContent = message;
+          preview.hidden = !showPreview;
+        },
+      );
+    } else if (options.field) {
+      input.focus();
+      input.select();
+    } else (options.closeOnly ? confirm : cancel).focus();
   });
 }
 
-export function confirmDialog(options: Omit<DialogOptions, 'field' | 'closeOnly' | 'scannerOrigin'>): Promise<boolean> {
-  return openDialog(options).then(value => value !== null);
+export function confirmDialog(
+  options: Omit<DialogOptions, 'field' | 'closeOnly' | 'scannerOrigin'>,
+): Promise<boolean> {
+  return openDialog(options).then((value) => value !== null);
 }
 
 export function nameDialog(title: string, label: string, value: string): Promise<string | null> {
   return openDialog({
-    title, description: 'Names must be unique within this game.', confirmLabel: 'Save name',
-    field: { label, value, maxLength: 32 }
+    title,
+    description: 'Names must be unique within this game.',
+    confirmLabel: 'Save name',
+    field: { label, value, maxLength: 32 },
   });
 }
 
 export function copyDialog(url: string): Promise<string | null> {
   return openDialog({
-    title: 'Copy link', description: 'Select and copy the link below to share it.',
-    confirmLabel: 'Done', closeOnly: true, field: { label: 'Link', value: url, readOnly: true }
+    title: 'Copy link',
+    description: 'Select and copy the link below to share it.',
+    confirmLabel: 'Done',
+    closeOnly: true,
+    field: { label: 'Link', value: url, readOnly: true },
   });
 }
 
 export function scanDisplayDialog(origin: string): Promise<string | null> {
   return openDialog({
-    title: 'Scan display QR', description: 'Open a display on the TV and scan its QR code here.',
-    confirmLabel: 'Connect display', scannerOrigin: origin
+    title: 'Scan display QR',
+    description: 'Open a display on the TV and scan its QR code here.',
+    confirmLabel: 'Connect display',
+    scannerOrigin: origin,
   });
 }
