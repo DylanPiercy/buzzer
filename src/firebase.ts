@@ -3,7 +3,7 @@ import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type H
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, serverTimestamp, type Unsubscribe } from 'firebase/database';
-import { defaults, initialState, transition, canBuzz, competitorId, playerNameKey, answerDurationMs, type Game, type GameState, type Action, type Settings } from './game';
+import { defaults, initialState, transition, canBuzz, competitorId, playerNameKey, teamNameKey, answerDurationMs, type Game, type GameState, type Action, type Settings } from './game';
 
 const env = import.meta.env;
 const emulated = env.VITE_USE_EMULATORS !== 'false';
@@ -86,7 +86,7 @@ export async function createGame(): Promise<string> {
     const id = randomId();
     const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
     const createdAt = now(), expiresAt = createdAt + 48 * 60 * 60 * 1000;
-    const game: Game = { owner: user.uid, code, createdAt, expiresAt, nameIndexVersion: 1, settings: { ...defaults }, state: initialState() };
+    const game: Game = { owner: user.uid, code, createdAt, expiresAt, nameIndexVersion: 1, teamNameIndexVersion: 1, settings: { ...defaults }, state: initialState() };
     await set(roomRef(id), game);
     try {
       const claim = await runTransaction(codeRef(code), value => !value || value.expiresAt <= now() ? { gameId: id, owner: user.uid, expiresAt } : undefined, { applyLocally: false });
@@ -185,11 +185,45 @@ export function presence(id: string, uid: string): () => void {
   return () => { stopped = true; unsubscribe(); void remove(connection).catch(() => {}); };
 }
 export async function saveSettings(id: string, settings: Settings) { await set(roomRef(id, 'settings'), settings); }
-export async function addTeam(id: string, name: string, teamId = randomId()) {
-  name = name.trim(); if (!name || name.length > 32) throw new Error('Enter a team name between 1 and 32 characters.');
-  await set(roomRef(id, `teams/${teamId}`), { name });
+export async function addTeam(id: string, name: string, teamId?: string) {
+  name = name.trim();
+  const nameKey = teamNameKey(name);
+  const game = (await get(roomRef(id))).val() as Game | null;
+  if (!game) throw new Error('Game not found.');
+  if (game.state.phase !== 'lobby') throw new Error('Teams can only be changed before the game starts.');
+  if (game.teamNameIndexVersion !== 1) throw new Error('This game was created before unique team names were introduced. Create a new game to manage teams.');
+  const previous = teamId ? game.teams?.[teamId] : undefined;
+  if (teamId && !previous?.nameKey) throw new Error('This team no longer exists.');
+  const tid = teamId ?? randomId();
+  const owner = game.teamNames?.[nameKey];
+  if (owner && owner !== tid) throw new Error('That team name is already in use. Please choose another.');
+  if (previous?.name === name) return;
+  const changes: Record<string, string | { name: string; nameKey: string } | null> = {
+    [`teams/${tid}`]: { name, nameKey }
+  };
+  if (previous?.nameKey !== nameKey) {
+    if (previous?.nameKey) changes[`teamNames/${previous.nameKey}`] = null;
+    changes[`teamNames/${nameKey}`] = tid;
+  }
+  try {
+    // A team and its unique name are created or renamed in one atomic operation.
+    await update(roomRef(id), changes);
+  } catch (error) {
+    if (/permission.denied/i.test(String(error))) {
+      const current = (await get(roomRef(id))).val() as Game | null;
+      if (current?.teamNames?.[nameKey] && current.teamNames[nameKey] !== tid) throw new Error('That team name is already in use. Please choose another.');
+    }
+    throw error;
+  }
 }
-export async function removeTeam(id: string, teamId: string) { await remove(roomRef(id, `teams/${teamId}`)); }
+export async function removeTeam(id: string, teamId: string) {
+  const game = (await get(roomRef(id))).val() as Game | null;
+  const team = game?.teams?.[teamId];
+  if (!game || !team) return;
+  if (game.teamNameIndexVersion !== 1 || !team.nameKey) throw new Error('This game was created before unique team names were introduced. Create a new game to manage teams.');
+  if (game.state.phase !== 'lobby') throw new Error('Teams can only be changed before the game starts.');
+  await update(roomRef(id), { [`teams/${teamId}`]: null, [`teamNames/${team.nameKey}`]: null });
+}
 export async function removePlayer(id: string, uid: string) {
   const player = (await get(roomRef(id, `players/${uid}`))).val() as { nameKey?: string } | null;
   if (!player) return;

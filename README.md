@@ -47,7 +47,7 @@ Use an actual game ID created by the app; the example code and IDs are placehold
 
 ```sh
 npm test             # pure game-state unit tests
-npm run test:rules   # Firebase Emulator rules, concurrent buzzes and unique player names
+npm run test:rules   # Firebase Emulator rules, concurrent buzzes and unique player and team names
 npm run build        # TypeScript check and Vite production bundle
 npm run preview      # preview the latest dist bundle (keep emulators running for demo builds)
 ```
@@ -82,10 +82,10 @@ To keep using the local emulators after configuring production, leave the develo
 
 - **src/history.ts** — recent-game eligibility and local history filtering.
 - **src/game.ts** — pure game state machine, eligibility, scoring, reversible host actions and results.
-- **src/firebase.ts** — anonymous identity, game creation, join-code and player-name reservations, player name and team changes, realtime subscriptions, presence, transactions and persistence.
+- **src/firebase.ts** — anonymous identity, game creation, join-code, player-name and team-name reservations, player name and team changes, realtime subscriptions, presence, transactions and persistence.
 - **src/main.ts** — routes and views for the host, player, display and results, plus QR codes and optional audio/wake lock.
 - **src/style.css** — responsive styles, LifeLoom-inspired colour tokens, light/dark themes and tactile buzzer states.
-- **database.rules.json** — deny-by-default rules, scoped reads, host authority, unique player-name reservations and server-validated buzz writes.
+- **database.rules.json** — deny-by-default rules, scoped reads, host authority, unique player- and team-name reservations and server-validated buzz writes.
 - **tests/** — game state and Firebase rule checks.
 
 ### Behaviour and design decisions
@@ -96,6 +96,7 @@ To keep using the local emulators after configuring production, leave the develo
 - Dismiss Buzz records the accepted buzz for buzzing statistics, but does not count as an answer or change scores/eligibility. Restart Question discards all previous attempts in that question; Next Question retains earlier answers but does not award extra points. Undo restores the last host action unless a subsequent buzz has been accepted. Undo is single-level.
 - Team points from a final-competitor answer without a buzz belong to the team only (not attributed to an arbitrary individual). Individual contributions credit answers to the accepted buzzer.
 - Player names are unique within a game irrespective of case or surrounding whitespace, including disconnected players. Host removal in the lobby releases the name; a player who simply leaves keeps their reservation and rejoining restores their identity. New games use atomic name reservations. Players can change their own name in the lobby, keeping their identity and team. The previous name reservation is released atomically. In team mode, players can also select another existing team in the lobby. Both controls disappear and Firebase rejects changes once play starts (including for mid-game joiners). Existing games created before this feature can continue with existing players, but cannot accept new players; create a new game to enable name uniqueness.
+- Team names are unique within each game, irrespective of case or surrounding whitespace. Hosts can rename teams in the lobby; renaming or deleting a team releases its old name atomically. Team and player names have separate namespaces. Games created before team-name reservations remain playable, but create a new game to manage teams with the new validation.
 - Players joining mid-game in individual mode become eligible next question; players joining an existing eligible team may buzz for the team immediately. Host settings and roster management are limited to the lobby. Leave game disconnects that browser tab and returns to the home page without deleting player membership, scores or attempts. Rejoining the same room on the same browser profile restores their existing player, even when mid-game joining is disabled. Disconnected competitors remain eligible and count towards the roster; the host can remove absent players in the lobby or advance a question during gameplay. A team is shown as offline only if none of its members are connected.
 - Recent games are stored in the host’s browser and appear only after another player joins or the game starts. View stats opens a read-only view of the current or final leaderboard; Delete removes the entry from history only, without affecting other devices or the game itself. Hidden and unused rooms are still tracked for expiry cleanup.
 - A game expires 48 hours after creation. Expired games are denied by read/write rules. Codes can be reclaimed when expired. The host's browser removes its expired games and obsolete code records upon creating a subsequent game; for rooms whose hosts never return, periodically remove expired entries under `games` and `codes` in Firebase Console. Spark has no scheduled Cloud Functions; there is intentionally no automatic server-side purge.

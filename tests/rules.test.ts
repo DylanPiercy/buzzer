@@ -2,13 +2,13 @@ import { beforeAll,afterAll,beforeEach,describe,it,expect } from 'vitest';
 import { initializeTestEnvironment,assertFails,assertSucceeds,type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
 import { ref,set,update,get,remove,runTransaction,serverTimestamp } from 'firebase/database';
-import { defaults,initialState,transition,playerNameKey,type Game } from '../src/game';
+import { defaults,initialState,transition,playerNameKey,teamNameKey,type Game } from '../src/game';
 let env:RulesTestEnvironment;
 const projectId='demo-buzzer';
 const id='room-test';
 const path='games/'+id;
 const db=(uid:string)=>env.authenticatedContext(uid).database();
-const game=():Game=>({owner:'host',code:'123456',createdAt:Date.now(),expiresAt:Date.now()+3600000,nameIndexVersion:1,settings:{...defaults},state:initialState()});
+const game=():Game=>({owner:'host',code:'123456',createdAt:Date.now(),expiresAt:Date.now()+3600000,nameIndexVersion:1,teamNameIndexVersion:1,settings:{...defaults},state:initialState()});
 function join(uid:string,name:string,teamId?:string,roomPath=path){
  name=name.trim();const nameKey=playerNameKey(name);
  return update(ref(db(uid),roomPath),{[`players/${uid}`]:{name,nameKey,joinedAt:Date.now(),...(teamId?{teamId}:{})},[`playerNames/${nameKey}`]:uid});
@@ -19,10 +19,19 @@ function rename(uid:string,oldName:string,newName:string){
  if(previous!==nameKey){changes[`playerNames/${previous}`]=null;changes[`playerNames/${nameKey}`]=uid;}
  return update(ref(db(uid),path),changes);
 }
+function saveTeam(teamId:string,name:string,oldName?:string,uid='host',roomPath=path){
+ name=name.trim();const nameKey=teamNameKey(name),oldKey=oldName===undefined?undefined:teamNameKey(oldName);
+ const changes:Record<string,{name:string;nameKey:string}|string|null>={[`teams/${teamId}`]:{name,nameKey}};
+ if(oldKey!==nameKey){if(oldKey)changes[`teamNames/${oldKey}`]=null;changes[`teamNames/${nameKey}`]=teamId;}
+ return update(ref(db(uid),roomPath),changes);
+}
+function deleteTeam(teamId:string,name:string){
+ return update(ref(db('host'),path),{[`teams/${teamId}`]:null,[`teamNames/${teamNameKey(name)}`]:null});
+}
 async function seed(eliminateOnIncorrect=true){
  const g=game();g.settings.eliminateOnIncorrect=eliminateOnIncorrect;await assertSucceeds(set(ref(db('host'),path),g));
- await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
- await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+ await assertSucceeds(saveTeam('red','Red'));
+ await assertSucceeds(saveTeam('blue','Blue'));
  await assertSucceeds(join('a','Alice','red'));
  await assertSucceeds(join('b','Bob','blue'));
  const current=(await get(ref(db('host'),path))).val() as Game;
@@ -58,8 +67,8 @@ describe('Realtime Database security',()=>{
  });
  it('rejects duplicate names across teams, even when a player disconnects',async()=>{
   await assertSucceeds(set(ref(db('host'),path),game()));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertSucceeds(saveTeam('blue','Blue'));
   await assertSucceeds(join('a','Alice','red'));
   await assertFails(join('b','ALICE','blue'));
   await assertFails(join('b',' Alice ','blue'));
@@ -93,8 +102,8 @@ describe('Realtime Database security',()=>{
  });
  it('keeps names reserved when moving teams and releases them only on host removal',async()=>{
   await assertSucceeds(set(ref(db('host'),path),game()));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertSucceeds(saveTeam('blue','Blue'));
   await assertSucceeds(join('a','Alice','red'));
   await assertSucceeds(set(ref(db('host'),path+'/players/a/teamId'),'blue'));
   await assertFails(join('b','alice','red'));
@@ -120,7 +129,7 @@ describe('Realtime Database security',()=>{
  });
  it('allows renaming in the lobby without changing identity or team',async()=>{
   await assertSucceeds(set(ref(db('host'),path),game()));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(saveTeam('red','Red'));
   await assertSucceeds(join('a','Alice','red'));
   const before=(await get(ref(db('host'),path))).val() as Game;
   await assertSucceeds(rename('a','Alice','Alicia'));
@@ -132,8 +141,8 @@ describe('Realtime Database security',()=>{
  });
  it('allows a player to switch to an existing team in the lobby without changing identity or name',async()=>{
   await assertSucceeds(set(ref(db('host'),path),game()));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertSucceeds(saveTeam('blue','Blue'));
   await assertSucceeds(join('a','Alice','red'));
   await assertSucceeds(join('b','Bob','blue'));
   const before=(await get(ref(db('host'),path))).val() as Game;
@@ -152,14 +161,14 @@ describe('Realtime Database security',()=>{
  });
  it('rejects self-service team changes in individual mode',async()=>{
   const g=game();g.settings.mode='individual';await assertSucceeds(set(ref(db('host'),path),g));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(saveTeam('red','Red'));
   await assertSucceeds(join('a','Alice'));
   await assertFails(set(ref(db('a'),path+'/players/a/teamId'),'red'));
  });
  it('locks existing names and teams during every non-lobby phase, including mid-game joins',async()=>{
   const g=game();g.settings.midGameJoin=true;await assertSucceeds(set(ref(db('host'),path),g));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertSucceeds(saveTeam('blue','Blue'));
   await assertSucceeds(join('a','Alice','red'));
   await assertSucceeds(join('b','Bob','blue'));
   const room=(await get(ref(db('host'),path))).val() as Game;
@@ -219,8 +228,8 @@ describe('Realtime Database security',()=>{
  });
  it('requires an accepted server timestamp for timed buzzes and rejects forged timestamps',async()=>{
   const g=game();g.settings.answerTimeSeconds=5;await assertSucceeds(set(ref(db('host'),path),g));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
-  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertSucceeds(saveTeam('blue','Blue'));
   await assertSucceeds(join('a','Alice','red'));
   await assertSucceeds(join('b','Bob','blue'));
   const room=(await get(ref(db('host'),path))).val() as Game;
@@ -242,6 +251,71 @@ describe('Realtime Database security',()=>{
   await assertSucceeds(set(ref(db('host'),path+'/state'),transition(live.state,'incorrect',live,accepted.answerStartedAt+5000)));
   const after=(await get(ref(db('host'),path))).val() as Game;
   expect(after.state.excluded?.red).toBe(true);
+ });
+ it('enforces unique team names irrespective of case and surrounding whitespace',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  await assertSucceeds(saveTeam('red','  Red  '));
+  await assertFails(saveTeam('duplicate','rED'));
+  await assertFails(saveTeam('duplicate','  RED  '));
+  await assertSucceeds(saveTeam('blue','Blue'));
+  await assertSucceeds(saveTeam('punctuation','A/B.#'));
+  await assertFails(saveTeam('duplicate','a/b.#'));
+  expect((await get(ref(db('host'),path+'/teamNames'))).val()).toEqual({'n:red':'red','n:blue':'blue','n:a%2fb%2e%23':'punctuation'});
+  // Team and player name reservations are separate namespaces.
+  await assertSucceeds(join('a','Red','red'));
+ });
+ it('allows case-only renames and frees the old team name after renaming or deleting',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertSucceeds(saveTeam('blue','Blue'));
+  await assertSucceeds(join('a','Alice','red'));
+  await assertFails(saveTeam('red','  bLUE  ','Red'));
+  await assertSucceeds(saveTeam('red','RED','Red'));
+  await assertSucceeds(saveTeam('red','Crimson','RED'));
+  const g=(await get(ref(db('host'),path))).val() as Game;
+  expect(g.teams?.red).toEqual({name:'Crimson',nameKey:'n:crimson'});
+  expect(g.players?.a.teamId).toBe('red');
+  expect(g.teamNames?.['n:red']).toBeUndefined();
+  await assertSucceeds(saveTeam('newRed','Red'));
+  await assertSucceeds(deleteTeam('newRed','Red'));
+  await assertSucceeds(saveTeam('anotherRed','red'));
+ });
+ it('accepts only one of two concurrent team name claims',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  const results=await Promise.allSettled([saveTeam('first','Same'),saveTeam('second','sAME')]);
+  expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+  const g=(await get(ref(db('host'),path))).val() as Game;
+  expect(Object.keys(g.teams??{})).toHaveLength(1);
+  expect(Object.values(g.teamNames??{})).toEqual(Object.keys(g.teams??{}));
+ });
+ it('rejects index bypass, malformed names, index overwrites and incomplete team deletions',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  await assertSucceeds(saveTeam('red','Red'));
+  await assertFails(set(ref(db('host'),path+'/teams/blue'),{name:'Blue',nameKey:'n:blue'}));
+  await assertFails(set(ref(db('host'),path+'/teamNames/n:blue'),'blue'));
+  await assertFails(update(ref(db('host'),path),{'teams/fake':{name:'Red',nameKey:'n:fake'},'teamNames/n:fake':'fake'}));
+  await assertFails(update(ref(db('host'),path),{'teams/fake':{name:' Red ',nameKey:'n: red '},'teamNames/n: red ':'fake'}));
+  await assertFails(set(ref(db('host'),path+'/teamNames/n:red'),'other'));
+  await assertFails(remove(ref(db('host'),path+'/teamNames/n:red')));
+  await assertFails(remove(ref(db('host'),path+'/teams/red')));
+  await assertFails(update(ref(db('host'),path),{'teams/red':{name:'Crimson',nameKey:'n:crimson'},'teamNames/n:crimson':'red'}));
+  await assertFails(saveTeam('other','Other',undefined,'viewer'));
+  await assertSucceeds(deleteTeam('red','Red'));
+ });
+ it('allows reuse of the same team name in another room and locks team changes during play',async()=>{
+  await seed();
+  await assertFails(saveTeam('red','Crimson','Red'));
+  await assertFails(deleteTeam('red','Red'));
+  await assertFails(saveTeam('green','Green'));
+  const second='games/second';await assertSucceeds(set(ref(db('host'),second),{...game(),code:'654321'}));
+  await assertSucceeds(saveTeam('red','Red',undefined,'host',second));
+ });
+ it('rejects pre-populated team records, reservations and missing team index version on creation',async()=>{
+  const g=game();
+  await assertFails(set(ref(db('host'),path),{...g,teams:{red:{name:'Red',nameKey:'n:red'}}}));
+  await assertFails(set(ref(db('host'),path),{...g,teamNames:{'n:red':'red'}}));
+  const {teamNameIndexVersion:_,...legacy}=g;
+  await assertFails(set(ref(db('host'),path),legacy));
  });
  it('rejects pre-populated player records at game creation',async()=>{const g=game();await assertFails(set(ref(db('host'),path),{...g,players:{a:{name:'Fake',teamId:'red',joinedAt:Date.now()}}}));});
 });

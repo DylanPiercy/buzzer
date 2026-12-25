@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { defaults,initialState,transition,canBuzz,canUndo,statistics,playerNameKey,answerDurationMs,answerRemainingMs, type Game, type GameState } from '../src/game';
+import { defaults,initialState,transition,canBuzz,canUndo,statistics,playerNameKey,teamNameKey,answerDurationMs,answerRemainingMs, type Game, type GameState } from '../src/game';
 const fixture = ():Game => ({owner:'host',code:'123456',createdAt:1,expiresAt:9999999999999,settings:{...defaults},teams:{red:{name:'Red'},blue:{name:'Blue'},green:{name:'Green'}},players:{a:{name:'Alice',teamId:'red',joinedAt:1},b:{name:'Bob',teamId:'red',joinedAt:1},c:{name:'Carol',teamId:'blue',joinedAt:1},d:{name:'Dan',teamId:'green',joinedAt:1}},state:initialState()});
 function start(g:Game){g.state=transition(g.state,'start',g);return g;}
 function buz(g:Game,playerId:string,competitorId:string){g.state={...g.state,buzz:{playerId,competitorId,generation:g.state.generation}};}
@@ -8,6 +8,14 @@ describe('player name keys',()=>{
  it('normalises case and surrounding spaces',()=>{expect(playerNameKey(' Alice ')).toBe(playerNameKey('ALICE'));});
  it('preserves punctuation and avoids escape aliases',()=>{expect(playerNameKey('Dr. A/B[#]$')).toBe('n:dr%2e a%2fb%5b%23%5d%24');expect(playerNameKey('Dr%2e')).not.toBe(playerNameKey('Dr.'));expect(playerNameKey('A.A.')).toBe('n:a%2ea%2e');});
  it('rejects unusable names',()=>{for(const name of [' ','a'.repeat(33),'A\nB'])expect(()=>playerNameKey(name)).toThrow();});
+});
+describe('team name keys',()=>{
+ it('uses the same case, whitespace and punctuation normalization as player names',()=>{
+  expect(teamNameKey('  Red  ')).toBe(teamNameKey('rED'));
+  expect(teamNameKey('A/B.#')).toBe(playerNameKey('A/B.#'));
+  expect(teamNameKey('A/B')).not.toBe(teamNameKey('A%2fB'));
+  expect(()=>teamNameKey(' ')).toThrow();
+ });
 });
 describe('game engine',()=>{
  it('defaults to teams and creates one competitor per team',()=>{const g=start(fixture());expect(Object.keys(g.state.competitors!)).toHaveLength(3);expect(g.state.question).toBe(1);expect(canBuzz(g.state,'b',g.players!.b,g.settings)).toBe(true);});

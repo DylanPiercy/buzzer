@@ -5,7 +5,7 @@
     "games": {
       "$game": {
         ".read": "auth != null && data.child('expiresAt').val() > now",
-        ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid && !newData.child('players').exists() && !newData.child('playerNames').exists() && newData.child('nameIndexVersion').val() === 1 && !newData.child('presence').exists() && !newData.child('teams').exists() && newData.child('state/phase').val() === 'lobby' && newData.child('state/generation').val() === 0 && newData.child('state/question').val() === 0 && !newData.child('state/buzz').exists()) || (data.child('owner').val() === auth.uid && !newData.exists()))",
+        ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid && !newData.child('players').exists() && !newData.child('playerNames').exists() && newData.child('nameIndexVersion').val() === 1 && !newData.child('presence').exists() && !newData.child('teams').exists() && !newData.child('teamNames').exists() && newData.child('teamNameIndexVersion').val() === 1 && newData.child('state/phase').val() === 'lobby' && newData.child('state/generation').val() === 0 && newData.child('state/question').val() === 0 && !newData.child('state/buzz').exists()) || (data.child('owner').val() === auth.uid && !newData.exists()))",
         ".validate": "newData.hasChildren(['owner','code','createdAt','expiresAt','settings','state'])",
         "owner": {
           ".validate": "newData.isString() && newData.val() === auth.uid"
@@ -20,6 +20,9 @@
           ".validate": "newData.isNumber() && newData.val() > now && newData.val() <= now + 173100000"
         },
         "nameIndexVersion": {
+          ".validate": "newData.val() === 1"
+        },
+        "teamNameIndexVersion": {
           ".validate": "newData.val() === 1"
         },
         "settings": {
@@ -55,14 +58,23 @@
         },
         "teams": {
           "$team": {
-            ".write": "auth != null && root.child('games').child($game).child('owner').val() === auth.uid && root.child('games').child($game).child('expiresAt').val() > now && root.child('games').child($game).child('state/phase').val() === 'lobby'",
-            ".validate": "newData.hasChildren(['name'])",
+            ".write": "auth != null && root.child('games').child($game).child('owner').val() === auth.uid && root.child('games').child($game).child('expiresAt').val() > now && root.child('games').child($game).child('state/phase').val() === 'lobby' && root.child('games').child($game).child('teamNameIndexVersion').val() === 1 && ((newData.exists() && newData.child('nameKey').isString() && newData.parent().parent().child('teamNames').child(newData.child('nameKey').val()).val() === $team && (!data.exists() || data.child('nameKey').val() === newData.child('nameKey').val() || !newData.parent().parent().child('teamNames').child(data.child('nameKey').val()).exists())) || (data.exists() && !newData.exists() && !newData.parent().parent().child('teamNames').child(data.child('nameKey').val()).exists()))",
+            ".validate": "newData.hasChildren(['name','nameKey'])",
             "name": {
-              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 32"
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 32 && newData.val().matches(/^[^ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff](.*[^ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff])?$/) && !newData.val().beginsWith('\\u2028') && !newData.val().endsWith('\\u2028') && !newData.val().beginsWith('\\u2029') && !newData.val().endsWith('\\u2029')"
+            },
+            "nameKey": {
+              ".validate": "newData.isString() && newData.val() === ('n:' + newData.parent().child('name').val().toLowerCase().replace('%', '%25').replace('.', '%2e').replace('#', '%23').replace('$', '%24').replace('[', '%5b').replace(']', '%5d').replace('/', '%2f'))"
             },
             "$other": {
               ".validate": "false"
             }
+          }
+        },
+        "teamNames": {
+          "$name": {
+            ".write": "auth != null && root.child('games').child($game).child('owner').val() === auth.uid && root.child('games').child($game).child('expiresAt').val() > now && root.child('games').child($game).child('state/phase').val() === 'lobby' && root.child('games').child($game).child('teamNameIndexVersion').val() === 1 && ((!data.exists() && newData.isString() && newData.parent().parent().child('teams').child(newData.val()).child('nameKey').val() === $name && (!root.child('games').child($game).child('teams').child(newData.val()).exists() || root.child('games').child($game).child('teams').child(newData.val()).child('nameKey').val() !== $name)) || (data.isString() && !newData.exists() && (!newData.parent().parent().child('teams').child(data.val()).exists() || (newData.parent().parent().child('teams').child(data.val()).child('nameKey').isString() && newData.parent().parent().child('teams').child(data.val()).child('nameKey').val() !== $name && newData.parent().parent().child('teamNames').child(newData.parent().parent().child('teams').child(data.val()).child('nameKey').val()).val() === data.val()))))",
+            ".validate": "newData.isString()"
           }
         },
         "players": {
