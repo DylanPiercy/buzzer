@@ -1,0 +1,31 @@
+{
+  "name": "buzzer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "emulators": "firebase emulators:start --project demo-buzzer --only auth,database",
+    "test:rules": "firebase emulators:exec --project demo-buzzer --only auth,database \"vitest run --config vitest.rules.config.ts\"",
+    "deploy": "node scripts/check-production.mjs && npm run build && firebase deploy --only hosting,database"
+  },
+  "dependencies": {
+    "firebase": "^12.0.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "@types/qrcode": "^1.5.5",
+    "firebase-tools": "^15.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0"
+  }
+}
