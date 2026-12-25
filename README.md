@@ -46,7 +46,7 @@ Use an actual game ID created by the app; the example code and IDs are placehold
 ## Automated checks
 
 ```sh
-npm test             # pure game-state unit tests
+npm test             # game-state and recent-history unit tests
 npm run test:rules   # Firebase Emulator rules, concurrent buzzes and unique player and team names
 npm run build        # TypeScript check and Vite production bundle
 npm run preview      # preview the latest dist bundle (keep emulators running for demo builds)
@@ -86,7 +86,7 @@ To keep using the local emulators after configuring production, leave the develo
 - **src/main.ts** — routes and views for the host, player, display and results, plus QR codes and optional audio/wake lock.
 - **src/style.css** — responsive styles, LifeLoom-inspired colour tokens, light/dark themes and tactile buzzer states.
 - **database.rules.json** — deny-by-default rules, scoped reads, host authority, unique player- and team-name reservations and server-validated buzz writes.
-- **tests/** — game state and Firebase rule checks.
+- **tests/** — game-state, recent-history and Firebase rule checks.
 
 ### Behaviour and design decisions
 
@@ -101,6 +101,7 @@ To keep using the local emulators after configuring production, leave the develo
 - Recent games are stored in the host’s browser and appear only after another player joins or the game starts. View stats opens a read-only view of the current or final leaderboard; Delete removes the entry from history only, without affecting other devices or the game itself. Hidden and unused rooms are still tracked for expiry cleanup.
 - A game expires 48 hours after creation. Expired games are denied by read/write rules. Codes can be reclaimed when expired. The host's browser removes its expired games and obsolete code records upon creating a subsequent game; for rooms whose hosts never return, periodically remove expired entries under `games` and `codes` in Firebase Console. Spark has no scheduled Cloud Functions; there is intentionally no automatic server-side purge.
 - The invite code grants access to the opaque game URL. Anyone with that URL can read game state (after anonymous authentication), including the display, but only joined competitors can buzz and only the creator can judge. The interface intentionally does not show another player's active buzzer on competitor screens; this is presentation privacy, not cryptographic secrecy. Do not store private question/answer content in game data. The host is the trusted quiz administrator.
+- The display groups players into separate team cards in the lobby, lists members beneath each team in the live game, and keeps the team leaderboard team-only. Final results also include a separate individual-contributions table. The host and display play the arcade buzzer and optional countdown cues when sound is enabled; player devices remain silent. Light and dark themes are saved locally per browser.
 - Display is read-only in its UI; opening its URL does not confer permissions. A host using the same browser retains their normal host Firebase identity. The host link is not a transferable credential; losing browser auth storage loses host authority. Use a trustworthy browser and keep its data until the game is over.
 - The game is internet-dependent for production. Client-side connection checks disable controls offline; results and writes require Firebase acknowledgement. Screen wake lock and sound are best-effort. Local emulator data is not production data.
 - Cloud security should be reviewed and the app tested with your real devices before publishing a broadly accessible public service. No server-side abuse protection or CAPTCHA is included in V1.
