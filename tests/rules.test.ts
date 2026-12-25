@@ -717,7 +717,7 @@ describe('logical game timeouts',()=>{
   await assertSucceeds(update(ref(db('a'),path),{'presence/a/new':null,offlineAt:serverTimestamp()}));
   await assertSucceeds(set(ref(db('tv'),path+'/displays/'+'a'.repeat(32)),{owner:'tv',joinedAt:serverTimestamp()}));
   await assertSucceeds(set(ref(db('tv'),path+'/displays/'+'a'.repeat(32)+'/online'),true));
-  await age({offlineAt:Date.now()-300001});
+  await age({offlineAt:Date.now()-360000});
   await assertFails(set(ref(db('host'),path+'/presence/host/return'),true));
   await assertFails(set(ref(db('a'),path+'/offlineAt'),serverTimestamp()));
   await assertFails(set(ref(db('host'),path+'/settings/correctPoints'),5));
@@ -726,7 +726,7 @@ describe('logical game timeouts',()=>{
  });
  it('keeps a timed-out started game readable for results, blocks writes and permits PIN reassignment',async()=>{
   const g=await room(true);
-  await age({createdAt:Date.now()-1800001,activityAt:Date.now()-1800001,'state/activityAt':Date.now()-1800001});
+  await age({createdAt:Date.now()-1860000,activityAt:Date.now()-1860000,'state/activityAt':Date.now()-1860000});
   await assertFails(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'a',generation:g.state.generation,acceptedAt:serverTimestamp()}));
   await assertFails(set(ref(db('host'),path+'/state/activityAt'),serverTimestamp()));
   await assertFails(set(ref(db('host'),path+'/activityAt'),serverTimestamp()));
@@ -737,6 +737,14 @@ describe('logical game timeouts',()=>{
   await assertSucceeds(set(ref(db('other'),codePath),{gameId:'new-room',owner:'other',expiresAt:fresh.expiresAt}));
   await assertFails(remove(ref(db('host'),codePath)));
  });
+ it('reclaims an inactive lobby PIN even when the optional state timestamps were never written',async()=>{
+  await room();
+  const stale=Date.now()-1860000;
+  await age({createdAt:stale,activityAt:stale});
+  await assertFails(set(ref(db('host'),path+'/activityAt'),serverTimestamp()));
+  await assertSucceeds(remove(ref(db('viewer'),path)));
+  await assertSucceeds(remove(ref(db('viewer'),codePath)));
+ });
  it('resets on an accepted buzz but not on an invalid buzz or spectator activity',async()=>{
   const g=await room(true);
   await age({createdAt:Date.now()-1790000,activityAt:Date.now()-1790000,'state/activityAt':Date.now()-1790000});
@@ -746,7 +754,7 @@ describe('logical game timeouts',()=>{
   await assertFails(set(ref(db('a'),path+'/state/buzz'),buzz));
   await assertFails(set(ref(db('a'),path+'/state/buzz'),{...buzz,acceptedAt:Date.now()+60000}));
   await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{...buzz,acceptedAt:serverTimestamp()}));
-  await age({createdAt:Date.now()-1800001,activityAt:Date.now()-1800001,'state/activityAt':Date.now()-1800001});
+  await age({createdAt:Date.now()-1860000,activityAt:Date.now()-1860000,'state/activityAt':Date.now()-1860000});
   await assertSucceeds(update(ref(db('host'),path),{'settings/correctPoints':3,activityAt:serverTimestamp()}));
   await assertFails(remove(ref(db('viewer'),codePath)));
  });
