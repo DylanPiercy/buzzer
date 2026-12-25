@@ -2,6 +2,7 @@ import './style.css';
 import QRCode from 'qrcode';
 import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type Action, type Stats, type Settings } from './game';
 import * as api from './firebase';
+import { confirmDialog, nameDialog, copyDialog, dismissDialog } from './dialogs';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -162,7 +163,7 @@ function setPresence() {
   if (key) unpresence = api.presence(id, uid);
 }
 async function loadRoute() {
-  const epoch = ++routeEpoch; unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  const epoch = ++routeEpoch; dismissDialog(); unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display' && !gameId ? 'display-entry'
     : path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
@@ -358,7 +359,7 @@ function results(g: Game, host: boolean) {
 }
 function render() {
   // Preserve unsaved form text and focus during incoming realtime updates.
-  const active = document.activeElement;
+  const active = app.contains(document.activeElement) ? document.activeElement : null;
   const form = active instanceof HTMLElement ? active.closest('form') : null;
   const drafts = new Map<string, {value:string; checked?:boolean}>();
   if (form?.dataset.form === 'settings') for (const el of form.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')) drafts.set(el.name,{value:el.value,...(el instanceof HTMLInputElement && el.type==='checkbox'?{checked:el.checked}:{})});
@@ -424,29 +425,52 @@ app.addEventListener('submit', e => {
     void perform(()=>api.saveSettings(id,s),'Settings saved.');
   }
 });
-app.addEventListener('click', e => {
+app.addEventListener('click', async e => {
   const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team]');
   if(!target)return;
   if(target.dataset.action==='theme'){applyTheme(theme === 'dark' ? 'light' : 'dark',true);return;}
   enableAudio(); void wakeScreen();
   if(target.dataset.nav){e.preventDefault();go(target.dataset.nav);return;}
-  if(target.dataset.copy){void (async()=>{try{await navigator.clipboard.writeText(target.dataset.copy!);notice='Link copied.';}catch{window.prompt('Copy this link:',target.dataset.copy);}render();})();return;}
-  if(target.dataset.removePlayer){if(confirm('Remove this player?'))void perform(()=>api.removePlayer(id,target.dataset.removePlayer!));return;}
-  if(target.dataset.removeTeam){if(confirm('Remove this team?'))void perform(()=>api.removeTeam(id,target.dataset.removeTeam!));return;}
-  if(target.dataset.renameTeam && game){const t=target.dataset.renameTeam;const name=prompt('Team name',game.teams?.[t]?.name);if(name?.trim())void perform(()=>api.addTeam(id,name,t));return;}
+  const epoch=routeEpoch, roomId=id;
+  const stillHere=()=>epoch===routeEpoch;
+  if(target.dataset.copy){
+    const url=target.dataset.copy;
+    try{await navigator.clipboard.writeText(url);if(stillHere()){notice='Link copied.';render();}}
+    catch{if(stillHere())await copyDialog(url);}
+    return;
+  }
+  if(target.dataset.removePlayer && game){
+    const pid=target.dataset.removePlayer, name=game.players?.[pid]?.name;
+    if(name && await confirmDialog({title:'Remove player?',description:`${name} will be removed from this game.`,confirmLabel:'Remove player',danger:true}) && stillHere())
+      void perform(()=>api.removePlayer(roomId,pid));
+    return;
+  }
+  if(target.dataset.removeTeam && game){
+    const tid=target.dataset.removeTeam, name=game.teams?.[tid]?.name;
+    if(name && await confirmDialog({title:'Remove team?',description:`${name} will be removed from this game.`,confirmLabel:'Remove team',danger:true}) && stillHere())
+      void perform(()=>api.removeTeam(roomId,tid));
+    return;
+  }
+  if(target.dataset.renameTeam && game){
+    const tid=target.dataset.renameTeam, team=game.teams?.[tid];
+    if(!team)return;
+    const name=await nameDialog('Rename team','Team name',team.name);
+    if(name!==null && stillHere() && game?.state.phase==='lobby')void perform(()=>api.addTeam(roomId,name,tid));
+    return;
+  }
   const action=target.dataset.action;
   if(action==='delete-history' && role==='home' && target.dataset.room){
     const room = api.hostedRooms(uid).find(r => r.id === target.dataset.room);
-    if(room && confirm('Remove game ' + room.code + ' from your recent games? This does not delete the game itself.')){
+    if(room && await confirmDialog({title:'Remove recent game?',description:`Game ${room.code} will be removed from your recent games. The game itself will not be deleted.`,confirmLabel:'Remove',danger:true}) && stillHere()){
       try { api.hideHostedRoom(room.id, uid); error=''; notice='Game removed from recent games.'; }
       catch(e){ error=explain(e); }
       render();
     }
     return;
   }
-  if(action==='change-name' && role==='player' && game?.players?.[uid] && game.nameIndexVersion === 1 && game.state.phase === 'lobby'){
-    const name=prompt('Enter your new name',game.players[uid].name);
-    if(name !== null) void perform(()=>api.changePlayerName(id,name),'Name updated.');
+  if(action==='change-name' && role==='player' && game?.players?.[uid] && game.nameIndexVersion===1 && game.state.phase==='lobby'){
+    const name=await nameDialog('Change your name','Player name',game.players[uid].name);
+    if(name!==null && stillHere() && game?.state.phase==='lobby')void perform(()=>api.changePlayerName(roomId,name),'Name updated.');
     return;
   }
   if(action==='change-team' && role==='player' && game?.players?.[uid] && game.state.phase==='lobby' && game.settings.mode==='teams'){
@@ -456,7 +480,7 @@ app.addEventListener('click', e => {
   }
   if(action==='cancel-team' && role==='player'){teamEditorOpen=false;draftTeamChange='';render();return;}
   if(action==='leave-game' && role==='player' && game?.players?.[uid]){
-    if(confirm('Leave this game? Your player and scores will be saved. You can rejoin using the same code on this browser.')) go('/');
+    if(await confirmDialog({title:'Leave game?',description:'Your player and scores will be saved. You can rejoin using the same game code on this browser.',confirmLabel:'Leave game',danger:true}) && stillHere()) go('/');
     return;
   }
   if(action==='clear'){error=notice='';render();return;}
@@ -465,7 +489,16 @@ app.addEventListener('click', e => {
   if(action==='new-pair' && role==='display-pair'){replaceRoute('/pair-display');return;}
   if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
   if(action==='buzz' && game){const g=game;void perform(async()=>{await api.buzz(id,g,uid);});return;}
-  if(game && role==='host' && action){const g=game;if(action==='end'&&!confirm('End the game and show final results?'))return;if(action==='restart'&&!confirm('Discard all attempts for this question?'))return;void perform(()=>api.hostAction(id,g,action as Action));}
+  if(game && role==='host' && action){
+    const question=game.state.question, generation=game.state.generation;
+    if(action==='end' && !await confirmDialog({title:'End game?',description:'The quiz will end and the final scores and statistics will be displayed.',confirmLabel:'End game',danger:true}))return;
+    if(action==='restart' && !await confirmDialog({title:'Restart question?',description:'All attempts and scoring changes for the current question will be discarded.',confirmLabel:'Restart question',danger:true}))return;
+    if(!stillHere() || !game || game.owner!==uid)return;
+    if(action==='restart' && (question!==game.state.question || generation!==game.state.generation)){
+      error='The question has changed. Please select Restart question again.';render();return;
+    }
+    const g=game; void perform(()=>api.hostAction(roomId,g,action as Action));
+  }
 });
 window.addEventListener('storage', event => {
   if (event.key === api.hostedHistoryKey && role === 'home') render();

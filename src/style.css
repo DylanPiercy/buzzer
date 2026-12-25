@@ -423,3 +423,57 @@ tbody tr:last-child td { border-bottom: 0; }
 .pair-screen { max-width: 740px; margin: 28px auto; text-align: center; }
 .pair-qr { margin: 24px auto; }
 .pair-qr .qr { width: min(380px, 80vw); }
+
+/* Themed, accessible dialogs — shared by all game screens. */
+body.dialog-open { overflow: hidden; }
+.buzzer-dialog {
+  width: min(460px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  margin: auto;
+  overflow: auto;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-top: 3px solid var(--brand);
+  border-radius: 22px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .34);
+  animation: dialog-in .18s ease-out;
+}
+.buzzer-dialog.is-danger { border-top-color: var(--danger); }
+.buzzer-dialog:not([open]) { display: none; }
+.buzzer-dialog::backdrop, .dialog-fallback-backdrop {
+  background: rgba(5, 8, 16, .68);
+  backdrop-filter: blur(5px);
+}
+.dialog-fallback-backdrop { position: fixed; inset: 0; z-index: 100; }
+.buzzer-dialog[data-fallback] {
+  position: fixed; z-index: 101; top: 50%; left: 50%; right: auto; bottom: auto;
+  margin: 0; transform: translate(-50%, -50%); animation: none;
+}
+.dialog-form { padding: 24px; gap: 16px; }
+.dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.dialog-heading h2 { font-size: 1.45rem; line-height: 1.2; margin-top: 5px; overflow-wrap: anywhere; }
+.dialog-close {
+  flex: 0 0 36px; width: 36px; height: 36px;
+  display: grid; place-items: center;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface-soft); color: var(--muted);
+  font-size: 1.45rem; line-height: 1;
+}
+.dialog-close:hover { color: var(--text); border-color: var(--brand); }
+.dialog-description { font-size: .95rem; overflow-wrap: anywhere; }
+.dialog-field input { min-height: 48px; }
+.dialog-field input[readonly] { font-family: ui-monospace, monospace; font-size: .85rem; }
+.dialog-field input[aria-invalid="true"] { border-color: var(--danger); }
+.dialog-error { color: var(--danger); font-size: .82rem; }
+.dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.dialog-actions .button { min-width: 96px; }
+.buzzer-dialog [hidden] { display: none !important; }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (max-width: 480px) {
+  .dialog-form { padding: 20px; }
+  .dialog-actions .button { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .buzzer-dialog { animation: none; } }
