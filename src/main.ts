@@ -58,12 +58,47 @@ function qr(code: string) {
 function go(path: string) { history.pushState(null, '', path); void loadRoute(); }
 function playBuzz() {
   if (!audioContext || audioContext.state !== 'running') return;
-  const oscillator = audioContext.createOscillator(), gain = audioContext.createGain();
-  oscillator.type = 'triangle'; oscillator.frequency.setValueAtTime(740, audioContext.currentTime);
-  oscillator.frequency.setValueAtTime(520, audioContext.currentTime + .13);
-  gain.gain.setValueAtTime(.13, audioContext.currentTime);
-  gain.gain.exponentialRampToValueAtTime(.001, audioContext.currentTime + .24);
-  oscillator.connect(gain).connect(audioContext.destination); oscillator.start(); oscillator.stop(audioContext.currentTime + .25);
+  const ctx = audioContext, t = ctx.currentTime;
+  const body = ctx.createOscillator(), accent = ctx.createOscillator();
+  const bodyLevel = ctx.createGain(), accentLevel = ctx.createGain();
+  const filter = ctx.createBiquadFilter(), envelope = ctx.createGain();
+
+  // A punchy two-part arcade buzzer: raspy low tone plus a bright, playful chirp.
+  body.type = 'sawtooth';
+  body.frequency.setValueAtTime(310, t);
+  body.frequency.exponentialRampToValueAtTime(215, t + .09);
+  body.frequency.setValueAtTime(365, t + .105);
+  body.frequency.exponentialRampToValueAtTime(155, t + .32);
+  bodyLevel.gain.value = .32;
+
+  accent.type = 'square';
+  accent.frequency.setValueAtTime(590, t);
+  accent.frequency.exponentialRampToValueAtTime(430, t + .09);
+  accent.frequency.setValueAtTime(810, t + .105);
+  accent.frequency.exponentialRampToValueAtTime(390, t + .32);
+  accentLevel.gain.value = .13;
+
+  // Tame the harshest harmonics, with a snappy attack and a smooth tail.
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(2100, t);
+  filter.frequency.exponentialRampToValueAtTime(1150, t + .34);
+  filter.Q.value = .7;
+  envelope.gain.setValueAtTime(.001, t);
+  envelope.gain.linearRampToValueAtTime(.76, t + .006);
+  envelope.gain.exponentialRampToValueAtTime(.008, t + .095);
+  envelope.gain.setValueAtTime(.008, t + .105);
+  envelope.gain.linearRampToValueAtTime(.88, t + .112);
+  envelope.gain.exponentialRampToValueAtTime(.001, t + .34);
+
+  body.connect(bodyLevel).connect(filter);
+  accent.connect(accentLevel).connect(filter);
+  filter.connect(envelope).connect(ctx.destination);
+  body.start(t); accent.start(t);
+  body.stop(t + .35); accent.stop(t + .35);
+  body.onended = () => {
+    body.disconnect(); accent.disconnect(); bodyLevel.disconnect();
+    accentLevel.disconnect(); filter.disconnect(); envelope.disconnect();
+  };
 }
 function enableAudio() {
   try { audioContext ??= new AudioContext(); void audioContext.resume().catch(() => {}); } catch { /* optional audio */ }
