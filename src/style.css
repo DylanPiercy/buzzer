@@ -496,3 +496,7 @@ body.dialog-open { overflow: hidden; }
 .settings-status.settings-error { color: var(--danger); }
 .settings input[aria-invalid="true"] { border-color: var(--danger); }
 .settings [hidden] { display: none !important; }
+
+.display-connections .person { gap: 10px; }
+.display-connections .person > .button { margin-left: auto; }
+.display-connections .person > span:nth-child(2) { flex: 1; }

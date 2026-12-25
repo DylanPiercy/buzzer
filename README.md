@@ -53,6 +53,8 @@ Open Buzzer on the TV and select **Open a display** to show the pairing QR code.
 
 Pairing needs no native TV app or casting service; the TV browser must support the website and Firebase.
 
+Hosts can see and remove connected displays in the lobby, during play and on the final results screen. Each display is numbered per game, and **Leave display** or host removal returns the screen to the homepage without changing players or scores. Offline displays disappear from the connected list and reconnect automatically when possible. Removed screens can join again using the normal display flow; removal is not an access ban. Small offline/removed display records remain until normal game expiry to avoid reusing display numbers.
+
 ## Automated checks
 
 ```sh

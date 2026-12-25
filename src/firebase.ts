@@ -1,4 +1,5 @@
 import { randomId } from './id';
+import type { DisplayConnection } from './display-presence';
 import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type HostedGame } from './history';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
@@ -227,6 +228,42 @@ export function presence(id: string, uid: string): () => void {
     } catch { /* membership may have been removed */ }
   });
   return () => { stopped = true; unsubscribe(); void remove(connection).catch(() => {}); };
+}
+// Each read-only display gets its own game-scoped connection, even if tabs share an auth UID.
+export function trackDisplay(id: string, uid: string, onRemoved: () => void, onError: () => void) {
+  const displayId=randomId(), record=roomRef(id,`displays/${displayId}`), onlineRef=roomRef(id,`displays/${displayId}/online`);
+  let stopped=false, connectionEpoch=0;
+  const stopListening=onValue(record,snapshot=>{
+    if(!stopped && snapshot.child('removed').val()===true)onRemoved();
+  },()=>{if(!stopped)onError();});
+  const stopConnection=monitorConnection(async connected=>{
+    const epoch=++connectionEpoch;
+    const current=()=>!stopped && epoch===connectionEpoch;
+    if(!connected || stopped)return;
+    try {
+      const existing=await get(record);
+      if(!current())return;
+      const value=existing.val() as DisplayConnection | null;
+      if(value?.removed){onRemoved();return;}
+      if(!value)await set(record,{owner:uid,joinedAt:serverTimestamp()});
+      if(!current())return;
+      // A disconnect clears only the online marker, not the display identity or removal flag.
+      await onDisconnect(onlineRef).remove();
+      if(current())await set(onlineRef,true);
+    } catch {if(current())onError();}
+  });
+  return {
+    id:displayId,
+    close:()=>{
+      if(stopped)return;
+      stopped=true;connectionEpoch++;stopListening();stopConnection();
+      void remove(onlineRef).catch(()=>{});
+    }
+  };
+}
+export async function removeDisplay(id: string, displayId: string) {
+  if(!/^[a-f0-9]{32}$/.test(displayId))throw new Error('Invalid display.');
+  await set(roomRef(id,`displays/${displayId}/removed`),true);
 }
 export async function saveSettings(id: string, settings: Partial<Settings>) { await update(roomRef(id, 'settings'), settings); }
 export async function addTeam(id: string, name: string, teamId?: string) {

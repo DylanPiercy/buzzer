@@ -1,7 +1,7 @@
-import { beforeAll,afterAll,beforeEach,describe,it,expect } from 'vitest';
+import { beforeAll,afterAll,beforeEach,describe,it,expect,vi } from 'vitest';
 import { initializeTestEnvironment,assertFails,assertSucceeds,type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
-import { ref,set,update,get,remove,runTransaction,serverTimestamp } from 'firebase/database';
+import { ref,set,update,get,remove,runTransaction,serverTimestamp,onDisconnect,goOffline,goOnline } from 'firebase/database';
 import { defaults,initialState,transition,playerNameKey,teamNameKey,type Game } from '../src/game';
 let env:RulesTestEnvironment;
 const projectId='demo-buzzer';
@@ -422,5 +422,82 @@ describe('partial lobby settings autosave', () => {
   const populated=(await get(ref(db('host'),path))).val() as Game;
   await assertSucceeds(set(ref(db('host'),path+'/state'),transition(populated.state,'start',populated)));
   await assertFails(update(ref(db('host'),settings),{mode:'teams'}));
+ });
+});
+
+describe('connected display management security', () => {
+ const displayId='a'.repeat(32), otherId='b'.repeat(32);
+ const displayPath=path+'/displays/'+displayId;
+ it('allows independent screen connections without registering players',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  const tv=db('tv');
+  await assertSucceeds(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,displayPath+'/online'),true));
+  const second=path+'/displays/'+otherId;
+  await assertSucceeds(set(ref(tv,second),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,second+'/online'),true));
+  const g=(await get(ref(db('host'),path))).val();
+  expect(g.players).toBeUndefined();
+  expect(g.state).toEqual(initialState());
+  expect(Object.keys(g.displays)).toHaveLength(2);
+  await assertSucceeds(remove(ref(tv,displayPath+'/online')));
+  expect((await get(ref(db('host'),displayPath))).val().online).toBeUndefined();
+  expect((await get(ref(db('host'),second+'/online'))).val()).toBe(true);
+ });
+ it('only the game host can remove a display and a removed session cannot reconnect',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  const tv=db('tv');
+  await assertSucceeds(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,displayPath+'/online'),true));
+  await assertFails(set(ref(db('viewer'),displayPath+'/removed'),true));
+  await assertFails(set(ref(tv,displayPath+'/removed'),true));
+  await assertFails(remove(ref(db('viewer'),displayPath+'/online')));
+  await assertFails(set(ref(db('host'),displayPath+'/online'),false));
+  await assertSucceeds(set(ref(db('host'),displayPath+'/removed'),true));
+  expect((await get(ref(tv,displayPath+'/removed'))).val()).toBe(true);
+  await assertSucceeds(remove(ref(tv,displayPath+'/online')));
+  await assertFails(set(ref(tv,displayPath+'/online'),true));
+  await assertFails(remove(ref(tv,displayPath+'/removed')));
+  await assertFails(remove(ref(tv,displayPath)));
+  await assertFails(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,path+'/displays/'+otherId),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,path+'/displays/'+otherId+'/online'),true));
+ });
+ it('rejects forged, prepopulated or malformed display registrations',async()=>{
+  await assertFails(set(ref(db('host'),path),{...game(),displays:{[displayId]:{owner:'host',joinedAt:Date.now()}}}));
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  const tv=db('tv');
+  await assertFails(set(ref(tv,displayPath),{owner:'other',joinedAt:serverTimestamp()}));
+  await assertFails(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp(),online:true}));
+  await assertFails(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp(),removed:true}));
+  await assertFails(set(ref(tv,displayPath),{owner:'tv',joinedAt:Date.now()+100000}));
+  await assertFails(set(ref(tv,path+'/displays/bad-id'),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertFails(set(ref(db('host'),displayPath+'/removed'),true));
+  await assertFails(set(ref(tv,displayPath+'/online'),true));
+  await assertFails(set(ref(env.unauthenticatedContext().database(),displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+ });
+ it('clears only the online marker when a screen disconnects and permits reconnecting',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  const tv=db('tv'), host=db('host');
+  const online=ref(tv,displayPath+'/online');
+  await assertSucceeds(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(onDisconnect(online).remove());
+  await assertSucceeds(set(online,true));
+  try {
+   goOffline(tv);
+   await vi.waitFor(async()=>expect((await get(ref(host,displayPath+'/online'))).exists()).toBe(false),{timeout:7000,interval:100});
+   expect((await get(ref(host,displayPath+'/owner'))).val()).toBe('tv');
+  } finally {goOnline(tv);}
+  await assertSucceeds(onDisconnect(online).remove());
+  await assertSucceeds(set(online,true));
+  expect((await get(ref(host,displayPath+'/online'))).val()).toBe(true);
+ });
+ it('allows connected displays and host removal on the final results screen',async()=>{
+  const g=game();await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(set(ref(db('host'),path+'/state'),{...initialState(),phase:'ended'}));
+  const tv=db('tv');
+  await assertSucceeds(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,displayPath+'/online'),true));
+  await assertSucceeds(set(ref(db('host'),displayPath+'/removed'),true));
  });
 });

@@ -2,6 +2,7 @@ import './style.css';
 import QRCode from 'qrcode';
 import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type Action, type Stats } from './game';
 import * as api from './firebase';
+import { connectedDisplays } from './display-presence';
 import { SettingsEdits, isSettingKey } from './settings-edits';
 import { confirmDialog, nameDialog, copyDialog, dismissDialog, scanDisplayDialog } from './dialogs';
 
@@ -39,6 +40,7 @@ let settingsEdits = new SettingsEdits(), settingsSaving = false, settingsFailed 
 let settingsTimer: ReturnType<typeof setTimeout> | undefined;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
 let routeEpoch = 0;
+let displayConnection: ReturnType<typeof api.trackDisplay> | undefined;
 let previousBuzz = '';
 let draftName = '', draftTeam = '', draftCode = '', draftTeamName = '';
 let teamEditorOpen = false, draftTeamChange = '';
@@ -159,7 +161,28 @@ async function wakeScreen() {
 document.addEventListener('visibilitychange', () => { void wakeScreen(); });
 const online = (playerId: string) => !!Object.keys(game?.presence?.[playerId] ?? {}).length;
 const names = (g: Game) => ({ ...g.state.competitors, ...roster(g.players, g.teams, g.settings) });
+function clearDisplayPresence() {
+  const previous=displayConnection;displayConnection=undefined;previous?.close();
+}
+function exitDisplay(removed=false) {
+  if(document.fullscreenElement && document.exitFullscreen)void document.exitFullscreen().catch(()=>{});
+  replaceRoute('/');
+  if(removed){notice='The host disconnected this display.';render();}
+}
+function setDisplayPresence() {
+  if(role!=='display' || !game){clearDisplayPresence();return;}
+  if(displayConnection)return;
+  const epoch=routeEpoch;
+  displayConnection=api.trackDisplay(id,uid,()=>{
+    if(epoch===routeEpoch && role==='display')exitDisplay(true);
+  },()=>{
+    if(epoch===routeEpoch && role==='display' && game){
+      notice='Display connection could not be registered. It may not appear on the host screen.';render();
+    }
+  });
+}
 function setPresence() {
+  setDisplayPresence();
   const key = game && ((role === 'host' && game.owner === uid) || (role === 'player' && game.players?.[uid])) ? id + ':' + uid : '';
   if (key === presenceKey) return;
   unpresence?.(); unpresence = undefined; presenceKey = key;
@@ -233,7 +256,7 @@ function editSetting(el: HTMLInputElement | HTMLSelectElement) {
   else void flushSettings();
 }
 async function loadRoute() {
-  resetSettingsEdits(true); const epoch = ++routeEpoch; dismissDialog(); unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  resetSettingsEdits(true); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
     : (path === 'display' && !gameId) || path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
@@ -273,7 +296,7 @@ async function loadRoute() {
         previousBuzz = key;
       } else previousBuzz = '';
       setPresence(); render(); void wakeScreen();
-    }, () => { if (epoch !== routeEpoch) return; game = null; loading = false; error = 'This game is unavailable or has expired.'; render(); });
+    }, () => { if (epoch !== routeEpoch) return; game = null; loading = false; error = 'This game is unavailable or has expired.'; setPresence(); render(); });
   } catch (e) { if (epoch !== routeEpoch) return; loading = false; error = explain(e); render(); }
 }
 function explain(e: unknown): string {
@@ -331,10 +354,14 @@ function settings(g: Game) {
   const countdown=Number(settingsEdits.value('answerTimeSeconds',String(s.answerTimeSeconds??0)));
   return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(mode==='teams')}>Teams</option><option value="individual" ${selected(mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds"><option value="0" ${selected(countdown===0)}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(countdown===seconds)}>${seconds} seconds</option>`).join('')}</select><small>The timer is a visual and audible cue; the host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(settingsEdits.value(key,key==='eliminateOnIncorrect' ? s[key]!==false : s[key])===true)}><span>${label}</span></label>`).join('')}<button type="button" class="button small" data-action="retry-settings" ${settingsFailed?'':'hidden'}>Retry</button></form></section>`;
 }
+function displayConnections(g: Game) {
+  const displays=connectedDisplays(g.displays);
+  return `<section class="panel display-connections"><div class="section-heading"><h2>Connected displays</h2><span class="count">${displays.length} connected</span></div>${displays.length ? `<ul class="people">${displays.map(d=>`<li class="person"><span class="presence present" aria-label="Connected"></span><span>${esc(d.name)}</span><button type="button" class="button small danger-outline" data-remove-display="${esc(d.id)}" aria-label="Remove ${esc(d.name)}" ${disabled(busy || !connected)}>Remove</button></li>`).join('')}</ul>` : '<p class="muted">No displays connected.</p>'}</section>`;
+}
 function hostLobby(g: Game) {
   const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
   const unassigned = g.settings.mode === 'teams' && Object.values(g.players ?? {}).some(p => !p.teamId || !g.teams?.[p.teamId]);
-  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',!canStartGame(g))}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display to show the pairing QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${settings(g)}</div></div>`;
+  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',!canStartGame(g))}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display to show the pairing QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${displayConnections(g)}${settings(g)}</div></div>`;
 }
 function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
   return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
@@ -379,7 +406,7 @@ function stage(g: Game, host = false) {
 function hostGame(g: Game) {
   const off = busy || !connected;
   const judged = g.state.phase === 'judged';
-  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn('Scan display QR','scan-display','small',off)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}`;
+  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn('Scan display QR','scan-display','small',off)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}${displayConnections(g)}`;
 }
 function joinPlayer(g: Game) {
   const teams = Object.entries(g.teams ?? {});
@@ -424,14 +451,15 @@ function displayLobbyTeams(g: Game) {
   return `<section class="panel"><div class="section-heading"><h2>Teams</h2><span class="count">${players.length} joined · ${players.filter(([pid])=>online(pid)).length} online</span></div>${groups.length ? `<div class="lobby-team-grid">${groups.join('')}</div>` : '<p>Waiting for the host to create teams.</p>'}</section>`;
 }
 function displayView(g: Game) {
-  if (g.state.phase==='ended') return results(g,false);
-  return `<div class="page-heading"><div><span class="eyebrow">QUIZ DISPLAY</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
+  const name=connectedDisplays(g.displays).find(d=>d.id===displayConnection?.id)?.name;
+  if (g.state.phase==='ended') return `<div class="page-heading"><span class="eyebrow">${esc(name ?? 'Quiz display')}</span>${btn('Leave display','leave-display','small')}</div>${results(g,false)}`;
+  return `<div class="page-heading"><div><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}${btn('Leave display','leave-display','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
 }
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
   const ended = g.state.phase === 'ended';
   const metrics = [['Most buzzes','buzzes'],['Most correct','correct'],['Most incorrect','incorrect']] as const;
-  return `<section class="results-hero"><span class="eyebrow">${ended ? 'FINAL RESULTS' : 'GAME STATISTICS'} · ${g.state.completed} QUESTIONS</span><h1>${esc(ended ? winners.map(r=>r.name).join(' & ') || 'No winner' : 'Game ' + g.code)}</h1><p>${ended ? (winners.length>1?'Joint winners':winners.length?'Winner':'No competitors') + ' · ' + (rows[0]?.points ?? 0) + (rows[0]?.points === 1 ? ' point' : ' points') : g.state.phase === 'lobby' ? 'Game not started' : 'Game has not ended · statistics so far'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,ended?'Final leaderboard':'Leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}<a class="button primary" href="/" data-nav="/">Back to home</a></div>`;
+  return `<section class="results-hero"><span class="eyebrow">${ended ? 'FINAL RESULTS' : 'GAME STATISTICS'} · ${g.state.completed} QUESTIONS</span><h1>${esc(ended ? winners.map(r=>r.name).join(' & ') || 'No winner' : 'Game ' + g.code)}</h1><p>${ended ? (winners.length>1?'Joint winners':winners.length?'Winner':'No competitors') + ' · ' + (rows[0]?.points ?? 0) + (rows[0]?.points === 1 ? ' point' : ' points') : g.state.phase === 'lobby' ? 'Game not started' : 'Game has not ended · statistics so far'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,ended?'Final leaderboard':'Leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}${role==='display' ? '' : '<a class="button primary" href="/" data-nav="/">Back to home</a>'}</div>${host ? displayConnections(g) : ''}`;
 }
 function render() {
   // Preserve unsaved form text and focus during incoming realtime updates.
@@ -499,17 +527,30 @@ app.addEventListener('submit', e => {
   if(f.dataset.form==='settings')void flushSettings();
 });
 app.addEventListener('click', async e => {
-  const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team]');
+  const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team],[data-remove-display]');
   if(!target)return;
   if(target.dataset.action==='theme'){applyTheme(theme === 'dark' ? 'light' : 'dark',true);return;}
   enableAudio(); void wakeScreen();
-  if(target.dataset.nav){e.preventDefault();go(target.dataset.nav);return;}
+  if(target.dataset.nav){
+    e.preventDefault();
+    if(role==='display' && game && target.dataset.nav==='/'){
+      const epoch=routeEpoch;
+      if(await confirmDialog({title:'Leave display?',description:'Return this screen to the homepage. The quiz will continue.',confirmLabel:'Leave display'}) && epoch===routeEpoch)exitDisplay();
+    }else go(target.dataset.nav);
+    return;
+  }
   const epoch=routeEpoch, roomId=id;
   const stillHere=()=>epoch===routeEpoch;
   if(target.dataset.copy){
     const url=target.dataset.copy;
     try{await navigator.clipboard.writeText(url);if(stillHere()){notice='Link copied.';render();}}
     catch{if(stillHere())await copyDialog(url);}
+    return;
+  }
+  if(target.dataset.removeDisplay && role==='host' && game?.owner===uid){
+    const display=connectedDisplays(game.displays).find(d=>d.id===target.dataset.removeDisplay);
+    if(display && await confirmDialog({title:'Remove display?',description:`${display.name} will return to the homepage. This does not affect the game.`,confirmLabel:'Remove display',danger:true}) && stillHere())
+      void perform(()=>api.removeDisplay(roomId,display.id),'Display removed.');
     return;
   }
   if(target.dataset.removePlayer && game){
@@ -532,6 +573,10 @@ app.addEventListener('click', async e => {
     return;
   }
   const action=target.dataset.action;
+  if(action==='leave-display' && role==='display'){
+    if(await confirmDialog({title:'Leave display?',description:'Return this screen to the homepage. The quiz will continue.',confirmLabel:'Leave display'}) && stillHere())exitDisplay();
+    return;
+  }
   if(action==='retry-settings'){if(isHostLobby())void flushSettings();return;}
   if(action==='scan-display'){
     const canPair=()=>role==='host' && !!game && game.owner===uid && game.state.phase!=='ended';
