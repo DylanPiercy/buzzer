@@ -6,6 +6,7 @@ import { vibrateAcceptedBuzz } from './buzz-feedback';
 import { ConnectionRecovery, connectionLabels, type ConnectionStatus } from './connection-recovery';
 import { gameEffect, CountdownCues } from './game-effects';
 import { playGameSound } from './game-sounds';
+import { DisplayAudio } from './display-audio';
 import { clearDisplayEffects, showDisplayEffect, leaderboardPositions } from './display-effects';
 import { connectedDisplays } from './display-presence';
 import { SettingsEdits, isSettingKey } from './settings-edits';
@@ -65,6 +66,8 @@ let draftName = '', draftTeam = '', draftCode = '', draftTeamName = '';
 let teamEditorOpen = false, draftTeamChange = '';
 let wake: WakeLockSentinel | undefined;
 let audioContext: AudioContext | undefined;
+const displayAudio = new DisplayAudio();
+const activeAudio = () => role === 'display' ? displayAudio.context : audioContext;
 let closePair: (() => Promise<void>) | undefined;
 let pairToken = '', pairExpiresAt = 0, pairExpired = false, pairGameId = '';
 let pairGames: Awaited<ReturnType<typeof api.pairableGames>> = [];
@@ -112,8 +115,9 @@ async function openPairTicket(epoch: number) {
   });
 }
 function playBuzz() {
-  if (!audioContext || audioContext.state !== 'running') return;
-  const ctx = audioContext, t = ctx.currentTime;
+  const ctx = activeAudio();
+  if (!ctx || ctx.state !== 'running') return;
+  const t = ctx.currentTime;
   const body = ctx.createOscillator(), accent = ctx.createOscillator();
   const bodyLevel = ctx.createGain(), accentLevel = ctx.createGain();
   const filter = ctx.createBiquadFilter(), envelope = ctx.createGain();
@@ -156,6 +160,7 @@ function playBuzz() {
   };
 }
 function enableAudio() {
+  if (role === 'display') return; // Only the explicit toggle may enable display sound.
   try { audioContext ??= new AudioContext(); void audioContext.resume().catch(() => {}); } catch { /* optional audio */ }
 }
 let wakePending = false;
@@ -358,7 +363,7 @@ function startRoomWatch() {
         if (event.kind === 'buzz' && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
         if (role === 'display') {
           if (game.settings.displayAnimations !== false) showDisplayEffect(app,event,ranks);
-          if (game.settings.gameSoundEffects !== false && event.kind !== 'buzz') playGameSound(audioContext,event.kind);
+          if (game.settings.gameSoundEffects !== false && event.kind !== 'buzz') playGameSound(activeAudio(),event.kind);
         }
       }
     }, () => {
@@ -373,6 +378,7 @@ function startRoomWatch() {
   if (current()) unwatch = stop; else stop();
 }
 async function loadRoute() {
+  displayAudio.disable();
   resetSettingsEdits(closingLobbyEpoch!==routeEpoch); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
@@ -575,10 +581,14 @@ function displayLobbyTeams(g: Game) {
   if (unassigned.length) groups.push(group('Unassigned', unassigned));
   return `<section class="panel"><div class="section-heading"><h2>Teams</h2><span class="count">${players.length} joined · ${players.filter(([pid])=>online(pid)).length} online</span></div>${groups.length ? `<div class="lobby-team-grid">${groups.join('')}</div>` : '<p>Waiting for the host to create teams.</p>'}</section>`;
 }
+function displaySoundButton() {
+  const label=displayAudio.pending?'Enabling sound…':displayAudio.enabled?'Disable sound':'Enable sound';
+  return `<button type="button" class="button small" data-action="sound" aria-pressed="${displayAudio.enabled}" ${disabled(displayAudio.pending)}>${label}</button>`;
+}
 function displayView(g: Game) {
   const name=connectedDisplays(g.displays).find(d=>d.id===displayConnection?.id)?.name;
-  if (g.state.phase==='ended') return `<div class="page-heading"><span class="eyebrow">${esc(name ?? 'Quiz display')}</span>${btn('Leave display','leave-display','small')}</div>${results(g,false)}`;
-  return `<div class="page-heading"><div><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}${btn('Leave display','leave-display','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${joiningOpen(g)?invite(g,true):''}`}`;
+  if (g.state.phase==='ended') return `<div class="page-heading"><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><div class="toolbar">${displaySoundButton()}${btn('Leave display','leave-display','small')}</div></div>${results(g,false)}`;
+  return `<div class="page-heading"><div><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${displaySoundButton()}${btn('Full screen','fullscreen','small')}${btn('Leave display','leave-display','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${joiningOpen(g)?invite(g,true):''}`}`;
 }
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
@@ -745,7 +755,20 @@ app.addEventListener('click', async e => {
     return;
   }
   if(action==='clear'){error=notice='';render();return;}
-  if(action==='sound'){notice='Sound enabled on this device.';render();return;}
+  if(action==='sound' && role==='display'){
+    if(displayAudio.enabled){
+      displayAudio.disable();
+      notice='Sound disabled on this display.';render();
+    }else if(!displayAudio.pending){
+      const enabling=displayAudio.enable();render();
+      const enabled=await enabling;
+      if(stillHere() && role==='display'){
+        notice=enabled?'Sound enabled on this display.':'Sound could not be enabled on this display.';
+        render();
+      }
+    }
+    return;
+  }
   if(action==='fullscreen'){if(!document.documentElement.requestFullscreen){notice='Full screen is unavailable in this browser.';render();return;}void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{notice='Full screen is unavailable in this browser.';render();});return;}
   if(action==='new-pair' && role==='display-pair'){replaceRoute('/display');return;}
   if(action==='close-lobby'){void leaveLobby();return;}
@@ -815,8 +838,9 @@ setInterval(()=>{
 },250);
 // Repaint only the countdown, so a ticking clock never steals focus or rebuilds buttons.
 function playCountdownCue(remaining: number) {
-  if (!audioContext || audioContext.state !== 'running') return;
-  const ctx = audioContext, t = ctx.currentTime;
+  const ctx = activeAudio();
+  if (!ctx || ctx.state !== 'running') return;
+  const t = ctx.currentTime;
   const oscillator = ctx.createOscillator(), gain = ctx.createGain();
   const urgency = Math.max(0, 1 - remaining / 3000);
   const length = .07 + urgency * .025;
@@ -854,7 +878,7 @@ function tickAnswerTimer() {
   }
   const cue = countdownCues.update(id + ':' + g.state.generation,remaining);
   if (cue === 'timeout') {
-    if (g.settings.countdownSoundEffects !== false) playGameSound(audioContext,'timeout');
+    if (g.settings.countdownSoundEffects !== false) playGameSound(activeAudio(),'timeout');
     if (role === 'display' && g.settings.displayAnimations !== false) showDisplayEffect(app,{kind:'timeout'});
   } else if (cue === 'tick' && g.settings.countdownSoundEffects !== false) playCountdownCue(remaining);
 }

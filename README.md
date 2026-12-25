@@ -28,7 +28,7 @@ Open **http://localhost:5173**. The first emulator startup downloads the emulato
 
 To use Buzzer on phones or other devices connected to the same local network, find your computer's LAN IP (on Ubuntu: `hostname -I`). Open `http://<LAN-IP>:5173` on the host and other devices, so generated invite URLs and QR codes use the reachable address. The dev server and emulators bind to all interfaces. Allow TCP 5173, 9000 and 9099 through your local firewall on a trusted private network only. Do **not** expose development emulators to the internet.
 
-Full-screen, clipboard and wake lock support varies by browser and may require HTTPS or localhost; link copying has a manual fallback. Sound on the display requires pressing **Enable sound** once due to browser autoplay policies.
+Full-screen, clipboard and wake lock support varies by browser and may require HTTPS or localhost; link copying has a manual fallback. Sound on each display requires pressing **Enable sound** due to browser autoplay policies. The same button then becomes **Disable sound**, which immediately mutes that display without changing the host or other displays. Opening a new display page starts muted.
 
 ### Screen routes
 
