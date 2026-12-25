@@ -109,7 +109,7 @@ p { line-height: 1.55; color: var(--muted); }
 .role-tag { text-transform: capitalize; color: var(--muted); font-size: .86rem; font-weight: 650; border-right: 1px solid var(--line); padding-right: 14px; }
 .connection { display: flex; align-items: center; gap: 7px; white-space: nowrap; font-size: .8rem; color: var(--muted); }
 .connection span, .presence { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #7b8495; flex-shrink: 0; }
-.connection.online span, .presence.present { background: #26b981; }
+.presence.present { background: #26b981; }
 .theme-toggle {
   min-height: 36px;
   min-width: 60px;
@@ -558,4 +558,38 @@ body.dialog-open { overflow: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .display-fx-layer { display: none; }
+}
+
+/* Connection recovery. Text labels remain clear without relying on colour. */
+.connection.connected span, .connection.restored span { background: #26b981; }
+.connection.lost { color: var(--danger); }
+.connection.lost span { background: var(--danger); }
+.connection.reconnecting, .connection.syncing, .connection.connecting { color: var(--warning); }
+.connection.reconnecting span, .connection.syncing span, .connection.connecting span {
+  background: var(--warning);
+  animation: connection-pulse 1.5s ease-in-out infinite;
+}
+.connection.restored { color: var(--success); }
+.connection-banner {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 16px;
+  padding: 11px 14px;
+  font-size: .88rem;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+.connection-banner.lost { color: var(--danger); background: var(--danger-bg); }
+.connection-banner span { overflow-wrap: anywhere; }
+.display-container .connection-banner { font-size: clamp(.9rem, 1.5vw, 1.2rem); }
+@keyframes connection-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) {
+  .connection span { animation: none !important; }
+}
+@media (max-width: 360px) {
+  .connection { font-size: .72rem; white-space: normal; }
 }

@@ -2,6 +2,7 @@ import './style.css';
 import QRCode from 'qrcode';
 import { defaults, canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
 import * as api from './firebase';
+import { ConnectionRecovery, connectionLabels, type ConnectionStatus } from './connection-recovery';
 import { gameEffect, CountdownCues } from './game-effects';
 import { playGameSound } from './game-sounds';
 import { clearDisplayEffects, showDisplayEffect, leaderboardPositions } from './display-effects';
@@ -39,6 +40,16 @@ function applyTheme(next: Theme, persist = false) {
 applyTheme(theme);
 let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' | 'stats' | 'display-entry' | 'display-pair' | 'pair' = 'home';
 let game: Game | null = null, connected = false, busy = false, error = '', notice = '', loading = true;
+const recovery = new ConnectionRecovery();
+let renderedConnection: ConnectionStatus | undefined;
+let roomToWatch: { id: string; epoch: number } | undefined;
+let roomWatchEpoch = 0;
+const connectionAnnouncement = document.createElement('div');
+connectionAnnouncement.className = 'sr-only';
+connectionAnnouncement.setAttribute('role','status');
+connectionAnnouncement.setAttribute('aria-live','polite');
+connectionAnnouncement.setAttribute('aria-atomic','true');
+document.body.append(connectionAnnouncement);
 let settingsEdits = new SettingsEdits(), settingsSaving = false, settingsFailed = false;
 let settingsTimer: ReturnType<typeof setTimeout> | undefined;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
@@ -260,12 +271,62 @@ function editSetting(el: HTMLInputElement | HTMLSelectElement) {
   if(numeric)settingsTimer=setTimeout(()=>void flushSettings(),350);
   else void flushSettings();
 }
+function stopRoomWatch() {
+  ++roomWatchEpoch;
+  unwatch?.(); unwatch = undefined;
+}
+function startRoomWatch() {
+  const target = roomToWatch;
+  if (!target || !recovery.transportUp || unwatch) return;
+  const watchEpoch = ++roomWatchEpoch;
+  const current = () => roomToWatch === target && target.epoch === routeEpoch &&
+    watchEpoch === roomWatchEpoch && recovery.transportUp;
+  const stop = api.watchGame(target.id, incoming => {
+      if (!current()) return;
+      const initial = !connected;
+      game = incoming; loading = false;
+      if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
+      else if ((role === 'host' || role === 'stats') && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
+      // A newly attached room listener has delivered a complete snapshot.
+      // Only now unlock controls, and do not replay effects missed during the outage.
+      if (initial) {
+        if (game) recovery.roomReady(Date.now()); else recovery.roomUnavailable();
+        connected = recovery.ready;
+      }
+      if (!isHostLobby() && (settingsEdits.pending || settingsSaving)) resetSettingsEdits();
+      if (!game || game.state.phase !== 'lobby' || game.settings.mode !== 'teams' || !game.players?.[uid]) { teamEditorOpen = false; draftTeamChange = ''; }
+      if (game && (role === 'host' || role === 'stats')) api.rememberParticipation(id, game, uid);
+      const event = game && connected ? gameEffect(effectsBaseline, game.state) : undefined;
+      const ranks = role === 'display' && event && 'points' in event ? leaderboardPositions(app) : undefined;
+      if (!game || (effectsBaseline && game.state.generation !== effectsBaseline.generation)) clearDisplayEffects();
+      effectsBaseline = game && connected ? game.state : undefined;
+      setPresence(); render(); void wakeScreen();
+      if (initial && connected && isHostLobby() && settingsEdits.pending) void flushSettings();
+      if (game && event) {
+        if (event.kind === 'buzz' && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
+        if (role === 'display') {
+          if (game.settings.displayAnimations !== false) showDisplayEffect(app,event,ranks);
+          if (game.settings.gameSoundEffects !== false && event.kind !== 'buzz') playGameSound(audioContext,event.kind);
+        }
+      }
+    }, () => {
+      if (!current()) return;
+      roomToWatch = undefined; stopRoomWatch();
+      recovery.roomUnavailable(); connected = recovery.ready;
+      game = null; resetEffects(); loading = false;
+      error = 'This game is unavailable or has expired.'; setPresence(); render();
+    });
+  if (current()) unwatch = stop; else stop();
+}
 async function loadRoute() {
-  resetSettingsEdits(true); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  resetSettingsEdits(true); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
     : (path === 'display' && !gameId) || path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
     : ['host','player','display','stats'].includes(path) ? path as typeof role : 'home';
+  if (['host','player','display','stats'].includes(role)) recovery.waitForRoom();
+  else recovery.roomReady(Date.now());
+  connected = recovery.ready;
   id = gameId; draftCode = new URLSearchParams(location.search).get('code') ?? '';
   void wakeScreen();
   render();
@@ -287,28 +348,9 @@ async function loadRoute() {
       return;
     }
     if (!/^[a-f0-9-]{20,40}$/.test(id)) throw new Error('Invalid game link.');
-    unwatch = api.watchGame(id, incoming => {
-      if (epoch !== routeEpoch) return;
-      game = incoming; loading = false;
-      if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
-      else if ((role === 'host' || role === 'stats') && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
-      if (!isHostLobby() && (settingsEdits.pending || settingsSaving)) resetSettingsEdits();
-      if (!game || game.state.phase !== 'lobby' || game.settings.mode !== 'teams' || !game.players?.[uid]) { teamEditorOpen = false; draftTeamChange = ''; }
-      if (game && (role === 'host' || role === 'stats')) api.rememberParticipation(id, game, uid);
-      const event = game && connected ? gameEffect(effectsBaseline, game.state) : undefined;
-      const ranks = role === 'display' && event && 'points' in event ? leaderboardPositions(app) : undefined;
-      if (!game || (effectsBaseline && game.state.generation !== effectsBaseline.generation)) clearDisplayEffects();
-      effectsBaseline = game && connected ? game.state : undefined;
-      setPresence(); render(); void wakeScreen();
-      if (game && event) {
-        if (event.kind === 'buzz' && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
-        if (role === 'display') {
-          if (game.settings.displayAnimations !== false) showDisplayEffect(app,event,ranks);
-          if (game.settings.gameSoundEffects !== false && event.kind !== 'buzz') playGameSound(audioContext,event.kind);
-        }
-      }
-    }, () => { if (epoch !== routeEpoch) return; game = null; resetEffects(); loading = false; error = 'This game is unavailable or has expired.'; setPresence(); render(); });
-  } catch (e) { if (epoch !== routeEpoch) return; loading = false; error = explain(e); render(); }
+    roomToWatch = {id,epoch};
+    startRoomWatch();
+  } catch (e) { if (epoch !== routeEpoch) return; recovery.roomUnavailable(); connected=recovery.ready; loading = false; error = explain(e); render(); }
 }
 function explain(e: unknown): string {
   const s = e instanceof Error ? e.message : String(e);
@@ -316,11 +358,27 @@ function explain(e: unknown): string {
   if (/network|failed to fetch/i.test(s)) return 'Unable to connect. Check your internet connection or Firebase emulators.';
   return s;
 }
+function connectionMessage(status: ConnectionStatus): string {
+  if (status === 'lost') return 'Connection lost. Game controls are unavailable. Reconnecting automatically.';
+  if (status === 'reconnecting') return 'Trying to reconnect automatically. Check your internet connection.';
+  if (status === 'syncing') return 'Connected to Firebase. Synchronising the latest game state…';
+  if (status === 'restored') return 'Connection restored. You can continue.';
+  return connectionLabels[status];
+}
+function recoveryBanner() {
+  const status = recovery.status(Date.now());
+  if (status === 'connected' || status === 'connecting' || status === 'restored') return '';
+  // Keep the last screen visible, but clearly mark it as not live until recovered.
+  const detail = !connected && game ? ' Last known game state is shown.' : '';
+  const description = status === 'lost' ? 'Reconnecting automatically. Game controls are unavailable.' : status === 'reconnecting' ? 'Check your internet connection. Reconnection is automatic.' : 'Getting the latest game state. Please wait.';
+  return `<div class="connection-banner ${status}"><strong>${connectionLabels[status]}</strong><span>${esc(description + detail)}</span></div>`;
+}
 function header() {
-  return `<header class="topbar"><a class="brand" href="/" data-nav="/">Buzzer</a><div class="header-right">${role !== 'home' && role !== 'join' ? `<span class="role-tag">${role}</span>` : ''}<span class="connection ${connected ? 'online' : ''}"><span></span>${connected ? 'Connected' : 'Offline'}</span><button type="button" class="theme-toggle" data-action="theme" aria-label="Switch to ${theme === 'dark' ? 'light' : 'dark'} mode" title="Switch to ${theme === 'dark' ? 'light' : 'dark'} mode">${theme === 'dark' ? 'Light' : 'Dark'}</button></div></header>`;
+  const status = recovery.status(Date.now());
+  return `<header class="topbar"><a class="brand" href="/" data-nav="/">Buzzer</a><div class="header-right">${role !== 'home' && role !== 'join' ? `<span class="role-tag">${role}</span>` : ''}<span class="connection ${status}"><span aria-hidden="true"></span>${connectionLabels[status]}</span><button type="button" class="theme-toggle" data-action="theme" aria-label="Switch to ${theme === 'dark' ? 'light' : 'dark'} mode" title="Switch to ${theme === 'dark' ? 'light' : 'dark'} mode">${theme === 'dark' ? 'Light' : 'Dark'}</button></div></header>`;
 }
 function shell(content: string, css = '') {
-  return `${header()}<main class="container ${css}">${error ? `<div class="alert error" role="alert">${esc(error)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${notice ? `<div class="alert notice" role="status">${esc(notice)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${content}</main>`;
+  return `${header()}<main class="container ${css}">${recoveryBanner()}${error ? `<div class="alert error" role="alert">${esc(error)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${notice ? `<div class="alert notice" role="status">${esc(notice)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${content}</main>`;
 }
 async function refreshHistory() {
   const epoch = routeEpoch;
@@ -355,8 +413,8 @@ function invite(g: Game, display = false) {
 function playerList(g: Game, editable: boolean) {
   const teams = Object.entries(g.teams ?? {});
   const players = Object.entries(g.players ?? {});
-  const list = (items: typeof players) => items.length ? items.map(([pid,p]) => `<li class="person"><span class="presence ${online(pid) ? 'present' : ''}" title="${online(pid) ? 'Connected' : 'Disconnected'}"></span><span>${esc(p.name)}</span>${editable && g.settings.mode === 'teams' && teams.length ? `<select aria-label="Team for ${esc(p.name)}" data-move="${esc(pid)}">${!p.teamId || !g.teams?.[p.teamId] ? '<option value="" disabled selected>Assign team</option>' : ''}${teams.map(([tid,t]) => `<option value="${esc(tid)}" ${selected(p.teamId === tid)}>${esc(t.name)}</option>`).join('')}</select>` : ''}${!editable && g.settings.mode === 'teams' ? `<span class="muted">${esc(g.teams?.[p.teamId ?? '']?.name ?? 'Unassigned')}</span>` : ''}${editable ? `<button type="button" class="text-button" data-remove-player="${esc(pid)}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}</li>`).join('') : '<li class="muted empty">No players yet</li>';
-  return `<section class="panel"><div class="section-heading"><h2>Players</h2><span class="count">${players.length} joined · ${players.filter(([pid]) => online(pid)).length} online</span></div><ul class="people">${list(players)}</ul>${editable && g.settings.mode === 'teams' ? `<h3>Teams</h3><ul class="people">${teams.map(([tid,t]) => `<li class="person"><span>${esc(t.name)}</span><span class="muted">${players.filter(([,p])=>p.teamId===tid).length} members</span><button type="button" class="text-button" data-rename-team="${esc(tid)}">Rename</button><button type="button" class="text-button" data-remove-team="${esc(tid)}" ${disabled(players.some(([,p]) => p.teamId === tid))}>Remove</button></li>`).join('') || '<li class="muted">Create at least two teams.</li>'}</ul><form data-form="team" class="inline-form"><input name="teamName" aria-label="Team name" maxlength="32" placeholder="New team name" value="${esc(draftTeamName)}" required><button class="button" ${disabled(busy || !connected)}>Add team</button></form>` : ''}</section>`;
+  const list = (items: typeof players) => items.length ? items.map(([pid,p]) => `<li class="person"><span class="presence ${online(pid) ? 'present' : ''}" title="${online(pid) ? 'Connected' : 'Disconnected'}"></span><span>${esc(p.name)}</span>${editable && g.settings.mode === 'teams' && teams.length ? `<select aria-label="Team for ${esc(p.name)}" data-move="${esc(pid)}" ${disabled(busy || !connected)}>${!p.teamId || !g.teams?.[p.teamId] ? '<option value="" disabled selected>Assign team</option>' : ''}${teams.map(([tid,t]) => `<option value="${esc(tid)}" ${selected(p.teamId === tid)}>${esc(t.name)}</option>`).join('')}</select>` : ''}${!editable && g.settings.mode === 'teams' ? `<span class="muted">${esc(g.teams?.[p.teamId ?? '']?.name ?? 'Unassigned')}</span>` : ''}${editable ? `<button type="button" class="text-button" data-remove-player="${esc(pid)}" aria-label="Remove ${esc(p.name)}" ${disabled(busy || !connected)}>Remove</button>` : ''}</li>`).join('') : '<li class="muted empty">No players yet</li>';
+  return `<section class="panel"><div class="section-heading"><h2>Players</h2><span class="count">${players.length} joined · ${players.filter(([pid]) => online(pid)).length} online</span></div><ul class="people">${list(players)}</ul>${editable && g.settings.mode === 'teams' ? `<h3>Teams</h3><ul class="people">${teams.map(([tid,t]) => `<li class="person"><span>${esc(t.name)}</span><span class="muted">${players.filter(([,p])=>p.teamId===tid).length} members</span><button type="button" class="text-button" data-rename-team="${esc(tid)}" ${disabled(busy || !connected)}>Rename</button><button type="button" class="text-button" data-remove-team="${esc(tid)}" ${disabled(busy || !connected || players.some(([,p]) => p.teamId === tid))}>Remove</button></li>`).join('') || '<li class="muted">Create at least two teams.</li>'}</ul><form data-form="team" class="inline-form"><input name="teamName" aria-label="Team name" maxlength="32" placeholder="New team name" value="${esc(draftTeamName)}" required><button class="button" ${disabled(busy || !connected)}>Add team</button></form>` : ''}</section>`;
 }
 function settings(g: Game) {
   const s=g.settings, mode=settingsEdits.value('mode',s.mode);
@@ -440,7 +498,7 @@ function playerView(g: Game) {
   if (s.phase==='ended') return results(g,false);
   let label = 'WAITING', description = 'Waiting for the host to start.', style = 'waiting';
   const ready = connected && !busy && canBuzz(s,uid,p,g.settings);
-  if (!connected) { label='OFFLINE'; description='Reconnecting to the game…'; style='waiting'; }
+  if (!connected) { const status=recovery.status(Date.now()); label=status==='lost'?'OFFLINE':status==='syncing'?'SYNCING':'RECONNECTING'; description='Your place in the game is saved. Please wait for the connection to recover.'; style='waiting'; }
   else if (s.phase==='paused') { label='PAUSED'; description='Waiting for the host to resume.'; }
   else if (cid && s.excluded?.[cid]) { label='ELIMINATED'; description='You can try again on the next question.'; style='eliminated'; }
   else if (s.phase==='judged') { label='WAITING'; description=questionResolved(s)?'Waiting for the next question.':'Waiting for the host to continue.'; }
@@ -473,6 +531,11 @@ function results(g: Game, host: boolean) {
   return `<section class="results-hero"><span class="eyebrow">${ended ? 'FINAL RESULTS' : 'GAME STATISTICS'} · ${g.state.completed} QUESTIONS</span><h1>${esc(ended ? winners.map(r=>r.name).join(' & ') || 'No winner' : 'Game ' + g.code)}</h1><p>${ended ? (winners.length>1?'Joint winners':winners.length?'Winner':'No competitors') + ' · ' + (rows[0]?.points ?? 0) + (rows[0]?.points === 1 ? ' point' : ' points') : g.state.phase === 'lobby' ? 'Game not started' : 'Game has not ended · statistics so far'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,ended?'Final leaderboard':'Leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}${role==='display' ? '' : '<a class="button primary" href="/" data-nav="/">Back to home</a>'}</div>${host ? displayConnections(g) : ''}`;
 }
 function render() {
+  const status = recovery.status(Date.now());
+  if (renderedConnection !== status) {
+    renderedConnection = status;
+    connectionAnnouncement.textContent = connectionMessage(status);
+  }
   // Preserve unsaved form text and focus during incoming realtime updates.
   const active = app.contains(document.activeElement) ? document.activeElement : null;
   const focusedName = active instanceof HTMLInputElement || active instanceof HTMLSelectElement ? active.name : '';
@@ -647,7 +710,27 @@ window.addEventListener('storage', event => {
   if (event.key === themeKey && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue);
 });
 window.addEventListener('popstate',()=>void loadRoute());
-api.monitorConnection(value=>{connected=value;if(!value)resetEffects();render();if(value && !loading && role==='home') void refreshHistory();if(value && isHostLobby() && settingsEdits.pending)void flushSettings();});
+api.monitorConnection(value=>{
+  if (!value) {
+    resetEffects();
+    if (roomToWatch) {
+      // Detaching the complete-room listener discards its active cached snapshot.
+      // A new listener after reconnection needs a complete room snapshot, even
+      // when nothing changed during the outage.
+      recovery.waitForRoom();
+      stopRoomWatch();
+    }
+  }
+  recovery.transport(value,Date.now());
+  connected=recovery.ready;
+  render();
+  if (value) startRoomWatch();
+  if (connected && !loading && role==='home') void refreshHistory();
+  if (connected && isHostLobby() && settingsEdits.pending) void flushSettings();
+});
+setInterval(()=>{
+  if (renderedConnection !== recovery.status(Date.now())) render();
+},250);
 // Repaint only the countdown, so a ticking clock never steals focus or rebuilds buttons.
 function playCountdownCue(remaining: number) {
   if (!audioContext || audioContext.state !== 'running') return;
@@ -699,5 +782,5 @@ setInterval(()=>{
     pairExpired=true;unwatch?.();disposePair();render();
   }
 },1000);
-setInterval(()=>{if(game && game.expiresAt<=api.now()){game=null;resetEffects();error='This game has expired.';unwatch?.();setPresence();render();}},1000);
+setInterval(()=>{if(game && game.expiresAt<=api.now()){game=null;resetEffects();error='This game has expired.';roomToWatch=undefined;stopRoomWatch();recovery.roomUnavailable();connected=recovery.ready;setPresence();render();}},1000);
 void loadRoute();

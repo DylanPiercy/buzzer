@@ -1,7 +1,7 @@
 import { beforeAll,afterAll,beforeEach,describe,it,expect,vi } from 'vitest';
 import { initializeTestEnvironment,assertFails,assertSucceeds,type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
-import { ref,set,update,get,remove,runTransaction,serverTimestamp,onDisconnect,goOffline,goOnline } from 'firebase/database';
+import { ref,set,update,get,remove,runTransaction,serverTimestamp,onDisconnect,goOffline,goOnline,onValue } from 'firebase/database';
 import { defaults,initialState,transition,playerNameKey,teamNameKey,type Game } from '../src/game';
 let env:RulesTestEnvironment;
 const projectId='demo-buzzer';
@@ -514,4 +514,30 @@ describe('connected display management security', () => {
   await assertSucceeds(set(ref(tv,displayPath+'/online'),true));
   await assertSucceeds(set(ref(db('host'),displayPath+'/removed'),true));
  });
+});
+
+
+describe('connection recovery snapshots', () => {
+ it('reattaches to a fresh complete game snapshot after disconnect, including unchanged rooms', async () => {
+  const initial=await seed();
+  const viewer=db('viewer'), host=db('host');
+  let online=false, snapshot:Game | undefined, firstGeneration:number | undefined;
+  const stopConnection=onValue(ref(viewer,'.info/connected'),s=>{online=s.val()===true;});
+  let stopRoom=()=>{};
+  const watch=()=>{snapshot=undefined;firstGeneration=undefined;stopRoom=onValue(ref(viewer,path),s=>{snapshot=s.val() as Game;firstGeneration??=snapshot.state.generation;});};
+  const waitOnline=(expected:boolean)=>vi.waitFor(()=>expect(online).toBe(expected),{timeout:7000,interval:50});
+  const waitGeneration=(generation:number)=>vi.waitFor(()=>expect(snapshot?.state.generation).toBe(generation),{timeout:7000,interval:50});
+  try {
+   await waitOnline(true);watch();await waitGeneration(initial.state.generation);
+   stopRoom();goOffline(viewer);await waitOnline(false);
+   const next=transition(initial.state,'next',initial);
+   await assertSucceeds(set(ref(host,path+'/state'),next));
+   goOnline(viewer);await waitOnline(true);watch();await waitGeneration(next.generation);
+   expect(snapshot?.state.question).toBe(2);
+   expect(firstGeneration).toBe(next.generation);
+   // Even without intervening game writes, a newly attached listener must receive data.
+   stopRoom();goOffline(viewer);await waitOnline(false);
+   goOnline(viewer);await waitOnline(true);watch();await waitGeneration(next.generation);
+  } finally {stopRoom();stopConnection();goOnline(viewer);}
+ },30000);
 });

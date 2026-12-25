@@ -1,2 +1,2 @@
 import { defineConfig } from 'vitest/config';
-export default defineConfig({ test: { include: ['tests/game.test.ts', 'tests/history.test.ts', 'tests/canonical.test.ts', 'tests/display-scanner.test.ts', 'tests/settings-edits.test.ts', 'tests/display-presence.test.ts', 'tests/game-effects.test.ts'] } });
+export default defineConfig({ test: { include: ['tests/game.test.ts', 'tests/history.test.ts', 'tests/canonical.test.ts', 'tests/display-scanner.test.ts', 'tests/settings-edits.test.ts', 'tests/display-presence.test.ts', 'tests/game-effects.test.ts', 'tests/connection-recovery.test.ts'] } });
