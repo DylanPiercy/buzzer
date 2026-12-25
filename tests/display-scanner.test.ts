@@ -6,10 +6,9 @@ import { displayPairToken, startDisplayScanner } from '../src/display-scanner';
 const origin = 'https://buzzer.dylanpiercy.co.uk';
 const token = 'a1b2c3d4'.repeat(4);
 describe('display QR scanning', () => {
-  it('accepts valid pairing URLs on the current origin and manual tokens', () => {
+  it('accepts valid pairing URLs on the current origin', () => {
     expect(displayPairToken(origin + '/pair/' + token, origin)).toBe(token);
     expect(displayPairToken(origin + '/pair/' + token + '/', origin)).toBe(token);
-    expect(displayPairToken(' ' + token.toUpperCase() + ' ', origin)).toBe(token);
     expect(displayPairToken('http://localhost:5173/pair/' + token, 'http://localhost:5173')).toBe(token);
   });
   it.each([
@@ -22,6 +21,7 @@ describe('display QR scanning', () => {
     origin + '/pair/' + token + '#other',
     'https://buzzer.dylanpiercy.co.uk@other.example/pair/' + token,
     'javascript:alert(1)',
+    token,
     '',
   ])('rejects non-pairing or foreign QR data: %s', value => {
     expect(displayPairToken(value, origin)).toBeUndefined();
@@ -46,7 +46,7 @@ describe('display QR scanning', () => {
 describe('scanner camera lifecycle', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('offers manual pairing on an insecure connection without asking for camera access', () => {
+  it('offers game-code pairing on an insecure connection without asking for camera access', () => {
     const getUserMedia = vi.fn(), status = vi.fn();
     vi.stubGlobal('window', { isSecureContext: false });
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });

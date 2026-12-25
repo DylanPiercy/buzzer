@@ -1,7 +1,6 @@
-// Only pairing links for this Buzzer origin (or the opaque token itself) are accepted.
+// Only QR pairing URLs for this Buzzer origin are accepted.
 export function displayPairToken(input: string, origin: string): string | undefined {
   const value = input.trim();
-  if (/^[a-f0-9]{32}$/i.test(value)) return value.toLowerCase();
   try {
     const url = new URL(value);
     if (url.origin !== origin || url.username || url.password || url.search || url.hash) return undefined;
@@ -28,7 +27,7 @@ export function startDisplayScanner(
   };
   void (async () => {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-      unavailable('Camera scanning requires HTTPS and a supported browser. Paste a pairing link or use the game code on the TV.');
+      unavailable('Camera scanning requires HTTPS and a supported browser. Use Enter game code instead on the TV.');
       return;
     }
     try {
@@ -65,12 +64,12 @@ export function startDisplayScanner(
           }
           if (!stopped) timer = setTimeout(scan, 160);
         } catch {
-          unavailable('The camera could not read QR codes. Paste a pairing link or use the game code on the TV.');
+          unavailable('The camera could not read QR codes. Use Enter game code instead on the TV.');
         }
       };
       scan();
     } catch {
-      unavailable('Camera unavailable or permission denied. Paste a pairing link or use the game code on the TV.');
+      unavailable('Camera unavailable or permission denied. Use Enter game code instead on the TV.');
     }
   })();
   return stop;

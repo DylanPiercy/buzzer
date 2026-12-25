@@ -490,8 +490,7 @@ body.dialog-open { overflow: hidden; }
 }
 .scanner-status { font-size: .85rem; }
 .host-display-actions { justify-content: flex-end; gap: 8px; }
-.pair-details { margin: 12px auto; max-width: 600px; }
-.pair-details summary { cursor: pointer; color: var(--muted); font-size: .88rem; }
+.pair-actions { justify-content: center; margin-top: 18px; }
 
 .settings-status { color: var(--muted); font-size: .78rem; text-align: right; }
 .settings-status.settings-error { color: var(--danger); }

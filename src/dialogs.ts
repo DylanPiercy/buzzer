@@ -67,6 +67,8 @@ function openDialog(options: DialogOptions): Promise<string | null> {
     confirm.textContent = options.confirmLabel;
     confirm.classList.add(options.danger ? 'danger' : 'primary');
     cancel.hidden = !!options.closeOnly;
+    confirm.hidden = !!options.scannerOrigin;
+    confirm.disabled = !!options.scannerOrigin;
     if (options.field) {
       field.hidden = false;
       field.querySelector('span')!.textContent = options.field.label;
@@ -99,7 +101,7 @@ function openDialog(options: DialogOptions): Promise<string | null> {
         finish(null);
       } else if (event.key === 'Tab') {
         // Native dialogs trap focus; this also covers older TV browsers using the fallback.
-        const controls = [close, ...(options.field ? [input] : []), ...(options.closeOnly ? [] : [cancel]), confirm];
+        const controls = [close, ...(options.field ? [input] : []), ...(options.closeOnly ? [] : [cancel]), ...(options.scannerOrigin ? [] : [confirm])];
         const index = controls.indexOf(document.activeElement as HTMLInputElement | HTMLButtonElement);
         if (index < 0 || (event.shiftKey && index === 0) || (!event.shiftKey && index === controls.length - 1)) {
           event.preventDefault();
@@ -120,12 +122,7 @@ function openDialog(options: DialogOptions): Promise<string | null> {
     });
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (options.scannerOrigin) {
-        const token = displayPairToken(input.value, options.scannerOrigin);
-        if (token) { finish(token); return; }
-        fieldError.textContent = 'Enter a valid Buzzer display pairing link or token.';
-        fieldError.hidden = false; input.setAttribute('aria-invalid', 'true'); input.focus(); return;
-      }
+      if (options.scannerOrigin) return;
       if (options.field && !options.field.readOnly && !input.value.trim()) {
         fieldError.textContent = 'Enter a name to continue.';
         fieldError.hidden = false;
@@ -152,7 +149,6 @@ function openDialog(options: DialogOptions): Promise<string | null> {
     document.addEventListener('keydown', onKeyDown);
     if (options.scannerOrigin) {
       scanner.hidden = false;
-      input.autocapitalize = 'none'; input.spellcheck = false;
       cancel.focus();
       stopScanner = startDisplayScanner(video, value => {
         const token = displayPairToken(value, options.scannerOrigin!);
@@ -188,8 +184,7 @@ export function copyDialog(url: string): Promise<string | null> {
 
 export function scanDisplayDialog(origin: string): Promise<string | null> {
   return openDialog({
-    title: 'Scan display QR', description: 'Open Pair with QR code on the TV and scan its code here.',
-    confirmLabel: 'Connect display', scannerOrigin: origin,
-    field: { label: 'Or paste a pairing link or token', value: '' }
+    title: 'Scan display QR', description: 'Open a display on the TV and scan its QR code here.',
+    confirmLabel: 'Connect display', scannerOrigin: origin
   });
 }

@@ -9,7 +9,7 @@ describe('canonical-domain redirect', () => {
       expect(canonicalRedirect(`http://${host}:8080/`)).toBe('https://buzzer.dylanpiercy.co.uk/');
     }
   );
-  it.each(['/join?code=123456', '/host/abcdef123456', '/player/abcdef123456', '/display/abcdef123456', '/stats/abcdef123456', '/pair/abcdef123456', '/pair-display'])(
+  it.each(['/join?code=123456', '/host/abcdef123456', '/player/abcdef123456', '/display/abcdef123456', '/stats/abcdef123456', '/pair/abcdef123456', '/pair-display', '/display-code'])(
     'preserves the route %s',
     path => {
       expect(canonicalRedirect('https://buzzer-webapp.web.app' + path))
