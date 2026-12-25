@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { SettingsEdits } from '../src/settings-edits';
+
+describe('lobby setting autosave', () => {
+  it('captures only changed fields and preserves an invalid number for editing', () => {
+    const edits=new SettingsEdits();
+    edits.edit('correctPoints','');
+    edits.edit('mode','individual');
+    expect(edits.value('correctPoints','1')).toBe('');
+    expect(edits.hasInvalid).toBe(true);
+    expect(edits.batch().patch).toEqual({mode:'individual'});
+    edits.acknowledge(edits.batch());
+    expect(edits.pending).toBe(true);
+    expect(edits.hasInvalid).toBe(true);
+    edits.edit('correctPoints','15');
+    expect(edits.batch().patch).toEqual({correctPoints:15});
+    edits.acknowledge(edits.batch());
+    expect(edits.pending).toBe(false);
+  });
+  it('does not discard a newer edit when an older save completes', () => {
+    const edits=new SettingsEdits();
+    edits.edit('mode','individual');
+    const first=edits.batch();
+    edits.edit('mode','teams');
+    edits.edit('sound',false);
+    edits.acknowledge(first);
+    expect(edits.batch().patch).toEqual({mode:'teams',sound:false});
+    edits.acknowledge(edits.batch());
+    expect(edits.pending).toBe(false);
+  });
+  it.each([
+    ['correctPoints','-1'],['correctPoints','101'],['correctPoints','1.5'],
+    ['incorrectPoints','1'],['incorrectPoints','-101'],['incorrectPoints','-0.5'],
+    ['answerTimeSeconds','2'],['answerTimeSeconds','16'],['answerTimeSeconds','3.5'],
+  ] as const)('rejects invalid %s value %s', (key,value) => {
+    const edits=new SettingsEdits();edits.edit(key,value);
+    expect(edits.hasInvalid).toBe(true);
+    expect(edits.batch().patch).toEqual({});
+  });
+  it('accepts zero and false without substituting defaults', () => {
+    const edits=new SettingsEdits();
+    edits.edit('correctPoints','0');edits.edit('incorrectPoints','0');
+    edits.edit('answerTimeSeconds','0');edits.edit('eliminateOnIncorrect',false);
+    expect(edits.batch().patch).toEqual({correctPoints:0,incorrectPoints:0,answerTimeSeconds:0,eliminateOnIncorrect:false});
+    expect(edits.value('eliminateOnIncorrect',true)).toBe(false);
+  });
+});

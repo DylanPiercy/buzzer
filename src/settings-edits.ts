@@ -1,0 +1,52 @@
+import type { Settings } from './game';
+
+export type SettingKey = keyof Settings;
+export type SettingRaw = string | boolean;
+const keys: SettingKey[] = ['mode', 'correctPoints', 'incorrectPoints', 'eliminateOnIncorrect', 'answerTimeSeconds', 'skipFinalBuzz', 'midGameJoin', 'sound'];
+export function isSettingKey(key: string): key is SettingKey { return keys.includes(key as SettingKey); }
+
+function parse(key: SettingKey, raw: SettingRaw): string | number | boolean | undefined {
+  if (key === 'mode') return raw === 'individual' || raw === 'teams' ? raw : undefined;
+  if (key === 'correctPoints' || key === 'incorrectPoints' || key === 'answerTimeSeconds') {
+    if (typeof raw !== 'string' || !raw.trim()) return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n)) return undefined;
+    if (key === 'correctPoints') return n >= 0 && n <= 100 ? n : undefined;
+    if (key === 'incorrectPoints') return n >= -100 && n <= 0 ? n : undefined;
+    return n === 0 || (n >= 3 && n <= 15) ? n : undefined;
+  }
+  return typeof raw === 'boolean' ? raw : undefined;
+}
+interface Edit { raw: SettingRaw; value: string | number | boolean | undefined }
+interface Batch { patch: Partial<Settings>; entries: Map<SettingKey, Edit> }
+
+/** Track changes per field. A write acknowledgement cannot discard a newer edit. */
+export class SettingsEdits {
+  private edits = new Map<SettingKey, Edit>();
+  edit(key: SettingKey, raw: SettingRaw) {
+    this.edits.set(key, { raw, value: parse(key, raw) });
+  }
+  value(key: SettingKey, fallback: SettingRaw): SettingRaw {
+    return this.edits.get(key)?.raw ?? fallback;
+  }
+  invalid(key: SettingKey): boolean {
+    const edit = this.edits.get(key);
+    return !!edit && edit.value === undefined;
+  }
+  get hasInvalid(): boolean { return [...this.edits.values()].some(edit => edit.value === undefined); }
+  get pending(): boolean { return this.edits.size > 0; }
+  batch(): Batch {
+    const patch: Partial<Settings> = {}, entries = new Map<SettingKey, Edit>();
+    for (const [key, edit] of this.edits) {
+      if (edit.value === undefined) continue;
+      Object.assign(patch, { [key]: edit.value });
+      entries.set(key, edit);
+    }
+    return { patch, entries };
+  }
+  acknowledge(batch: Batch) {
+    for (const [key, edit] of batch.entries) {
+      if (this.edits.get(key) === edit) this.edits.delete(key);
+    }
+  }
+}

@@ -404,3 +404,23 @@ describe('Display pairing security', () => {
   await assertFails(set(ref(db('tv'),'displayPairs/short'),{owner:'tv',createdAt:serverTimestamp()}));
  });
 });
+
+describe('partial lobby settings autosave', () => {
+ it('updates game mode and other individual settings for players while rejecting invalid and non-host edits', async () => {
+  const g=game();await assertSucceeds(set(ref(db('host'),path),g));
+  const settings=path+'/settings';
+  await assertFails(update(ref(db('viewer'),settings),{mode:'individual'}));
+  await assertSucceeds(update(ref(db('host'),settings),{mode:'individual'}));
+  expect((await get(ref(db('viewer'),settings))).val().mode).toBe('individual');
+  expect((await get(ref(db('viewer'),settings))).val().correctPoints).toBe(g.settings.correctPoints);
+  await assertFails(update(ref(db('host'),settings),{correctPoints:101}));
+  await assertSucceeds(update(ref(db('host'),settings),{correctPoints:3,eliminateOnIncorrect:false}));
+  const current=(await get(ref(db('host'),path))).val() as Game;
+  expect(current.settings).toMatchObject({mode:'individual',correctPoints:3,eliminateOnIncorrect:false});
+  await assertSucceeds(join('a','Alice'));
+  await assertSucceeds(join('b','Bob'));
+  const populated=(await get(ref(db('host'),path))).val() as Game;
+  await assertSucceeds(set(ref(db('host'),path+'/state'),transition(populated.state,'start',populated)));
+  await assertFails(update(ref(db('host'),settings),{mode:'teams'}));
+ });
+});

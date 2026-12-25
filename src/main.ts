@@ -1,7 +1,8 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type Action, type Stats, type Settings } from './game';
+import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type Action, type Stats } from './game';
 import * as api from './firebase';
+import { SettingsEdits, isSettingKey } from './settings-edits';
 import { confirmDialog, nameDialog, copyDialog, dismissDialog, scanDisplayDialog } from './dialogs';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -34,6 +35,8 @@ function applyTheme(next: Theme, persist = false) {
 applyTheme(theme);
 let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' | 'stats' | 'display-entry' | 'display-pair' | 'pair' = 'home';
 let game: Game | null = null, connected = false, busy = false, error = '', notice = '', loading = true;
+let settingsEdits = new SettingsEdits(), settingsSaving = false, settingsFailed = false;
+let settingsTimer: ReturnType<typeof setTimeout> | undefined;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
 let routeEpoch = 0;
 let previousBuzz = '';
@@ -162,8 +165,74 @@ function setPresence() {
   unpresence?.(); unpresence = undefined; presenceKey = key;
   if (key) unpresence = api.presence(id, uid);
 }
+function isHostLobby(): boolean {
+  return role==='host' && !!game && game.owner===uid && game.state.phase==='lobby';
+}
+function resetSettingsEdits(saveBeforeLeaving = false) {
+  if(settingsTimer!==undefined)clearTimeout(settingsTimer);
+  settingsTimer=undefined;
+  if(saveBeforeLeaving && isHostLobby() && connected && settingsEdits.pending){
+    const {patch,entries}=settingsEdits.batch();
+    if(entries.size) void api.saveSettings(id,patch).catch(()=>{ /* the room may already have closed */ });
+  }
+  settingsEdits=new SettingsEdits();settingsSaving=false;settingsFailed=false;
+}
+function canStartGame(g: Game): boolean {
+  const count=Object.keys(roster(g.players,g.teams,g.settings)).length;
+  const unassigned=g.settings.mode==='teams' && Object.values(g.players??{}).some(p=>!p.teamId || !g.teams?.[p.teamId]);
+  return !busy && connected && !settingsSaving && !settingsEdits.pending && count>=2 && !unassigned;
+}
+function settingsStatus(): string {
+  if(settingsEdits.hasInvalid)return 'Enter valid whole-number points.';
+  if(settingsFailed)return 'Could not save changes. Retry.';
+  if(!connected && settingsEdits.pending)return 'Offline — waiting to save.';
+  if(settingsSaving || settingsEdits.pending)return 'Saving changes…';
+  return 'Changes saved automatically';
+}
+function syncSettingsUi() {
+  const status=app.querySelector<HTMLElement>('[data-settings-status]');
+  if(status){
+    status.textContent=settingsStatus();
+    status.classList.toggle('settings-error',settingsEdits.hasInvalid || settingsFailed);
+  }
+  const retry=app.querySelector<HTMLElement>('[data-action="retry-settings"]');if(retry)retry.hidden=!settingsFailed;
+  for(const field of app.querySelectorAll<HTMLInputElement>('form[data-form="settings"] input[type="number"]')){
+    if(isSettingKey(field.name))field.setAttribute('aria-invalid',String(settingsEdits.invalid(field.name)));
+  }
+  const start=app.querySelector<HTMLButtonElement>('[data-action="start"]');
+  if(start && isHostLobby() && game)start.disabled=!canStartGame(game);
+}
+async function flushSettings() {
+  if(settingsTimer!==undefined)clearTimeout(settingsTimer);settingsTimer=undefined;
+  if(settingsSaving || !connected || !isHostLobby()) {syncSettingsUi();return;}
+  const edits=settingsEdits, batch=edits.batch(), roomId=id, epoch=routeEpoch;
+  if(!batch.entries.size){syncSettingsUi();return;}
+  settingsSaving=true;settingsFailed=false;syncSettingsUi();
+  let saved=false;
+  try {
+    await api.saveSettings(roomId,batch.patch);
+    if(epoch!==routeEpoch || edits!==settingsEdits)return;
+    edits.acknowledge(batch);saved=true;
+  } catch {
+    if(epoch===routeEpoch && edits===settingsEdits)settingsFailed=true;
+  } finally {
+    if(epoch===routeEpoch && edits===settingsEdits){
+      settingsSaving=false;syncSettingsUi();
+      if(saved && edits.batch().entries.size)void flushSettings();
+    }
+  }
+}
+function editSetting(el: HTMLInputElement | HTMLSelectElement) {
+  if(!isHostLobby() || !isSettingKey(el.name))return;
+  const numeric=el instanceof HTMLInputElement && el.type==='number';
+  const raw=el instanceof HTMLInputElement && el.type==='checkbox' ? el.checked : el.value;
+  settingsEdits.edit(el.name,raw);settingsFailed=false;syncSettingsUi();
+  if(settingsTimer!==undefined)clearTimeout(settingsTimer);settingsTimer=undefined;
+  if(numeric)settingsTimer=setTimeout(()=>void flushSettings(),350);
+  else void flushSettings();
+}
 async function loadRoute() {
-  const epoch = ++routeEpoch; dismissDialog(); unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  resetSettingsEdits(true); const epoch = ++routeEpoch; dismissDialog(); unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display' && !gameId ? 'display-entry'
     : path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
@@ -194,6 +263,7 @@ async function loadRoute() {
       game = incoming; loading = false;
       if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
       else if ((role === 'host' || role === 'stats') && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
+      if (!isHostLobby() && (settingsEdits.pending || settingsSaving)) resetSettingsEdits();
       if (!game || game.state.phase !== 'lobby' || game.settings.mode !== 'teams' || !game.players?.[uid]) { teamEditorOpen = false; draftTeamChange = ''; }
       if (game && (role === 'host' || role === 'stats')) api.rememberParticipation(id, game, uid);
       if (game && game.state.buzz) {
@@ -252,13 +322,16 @@ function playerList(g: Game, editable: boolean) {
   return `<section class="panel"><div class="section-heading"><h2>Players</h2><span class="count">${players.length} joined · ${players.filter(([pid]) => online(pid)).length} online</span></div><ul class="people">${list(players)}</ul>${editable && g.settings.mode === 'teams' ? `<h3>Teams</h3><ul class="people">${teams.map(([tid,t]) => `<li class="person"><span>${esc(t.name)}</span><span class="muted">${players.filter(([,p])=>p.teamId===tid).length} members</span><button type="button" class="text-button" data-rename-team="${esc(tid)}">Rename</button><button type="button" class="text-button" data-remove-team="${esc(tid)}" ${disabled(players.some(([,p]) => p.teamId === tid))}>Remove</button></li>`).join('') || '<li class="muted">Create at least two teams.</li>'}</ul><form data-form="team" class="inline-form"><input name="teamName" aria-label="Team name" maxlength="32" placeholder="New team name" value="${esc(draftTeamName)}" required><button class="button" ${disabled(busy || !connected)}>Add team</button></form>` : ''}</section>`;
 }
 function settings(g: Game) {
-  const s = g.settings;
-  return `<section class="panel"><h2>Game settings</h2><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(s.mode==='teams')}>Teams</option><option value="individual" ${selected(s.mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" value="${s.correctPoints}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" value="${s.incorrectPoints}" required></label></div><label>Answer countdown<select name="answerTimeSeconds"><option value="0" ${selected(!answerDurationMs(s))}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(s.answerTimeSeconds===seconds)}>${seconds} seconds</option>`).join('')}</select><small>The timer is a visual and audible cue; the host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(key === 'eliminateOnIncorrect' ? s[key] !== false : s[key])}><span>${label}</span></label>`).join('')}<button class="button" ${disabled(busy || !connected)}>Save settings</button></form></section>`;
+  const s=g.settings, mode=settingsEdits.value('mode',s.mode);
+  const correct=settingsEdits.value('correctPoints',String(s.correctPoints));
+  const incorrect=settingsEdits.value('incorrectPoints',String(s.incorrectPoints));
+  const countdown=Number(settingsEdits.value('answerTimeSeconds',String(s.answerTimeSeconds??0)));
+  return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(mode==='teams')}>Teams</option><option value="individual" ${selected(mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds"><option value="0" ${selected(countdown===0)}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(countdown===seconds)}>${seconds} seconds</option>`).join('')}</select><small>The timer is a visual and audible cue; the host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(settingsEdits.value(key,key==='eliminateOnIncorrect' ? s[key]!==false : s[key])===true)}><span>${label}</span></label>`).join('')}<button type="button" class="button small" data-action="retry-settings" ${settingsFailed?'':'hidden'}>Retry</button></form></section>`;
 }
 function hostLobby(g: Game) {
   const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
   const unassigned = g.settings.mode === 'teams' && Object.values(g.players ?? {}).some(p => !p.teamId || !g.teams?.[p.teamId]);
-  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',busy || !connected || count<2 || unassigned)}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display, then Pair with QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${settings(g)}</div></div>`;
+  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',!canStartGame(g))}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display, then Pair with QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${settings(g)}</div></div>`;
 }
 function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
   return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
@@ -360,9 +433,6 @@ function results(g: Game, host: boolean) {
 function render() {
   // Preserve unsaved form text and focus during incoming realtime updates.
   const active = app.contains(document.activeElement) ? document.activeElement : null;
-  const form = active instanceof HTMLElement ? active.closest('form') : null;
-  const drafts = new Map<string, {value:string; checked?:boolean}>();
-  if (form?.dataset.form === 'settings') for (const el of form.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')) drafts.set(el.name,{value:el.value,...(el instanceof HTMLInputElement && el.type==='checkbox'?{checked:el.checked}:{})});
   const focusedName = active instanceof HTMLInputElement || active instanceof HTMLSelectElement ? active.name : '';
   const cursor = active instanceof HTMLInputElement && ['text','search','tel','url','password'].includes(active.type) ? active.selectionStart : null;
   let content = '';
@@ -378,7 +448,6 @@ function render() {
   else if (role==='player') content=playerView(game);
   else content=displayView(game);
   app.innerHTML = shell(content, role==='display'?'display-container':role==='player'?'player-container':'');
-  if (drafts.size) for (const el of app.querySelectorAll<HTMLInputElement|HTMLSelectElement>('form[data-form="settings"] input,form[data-form="settings"] select')) { const d=drafts.get(el.name); if(d){el.value=d.value;if(el instanceof HTMLInputElement && d.checked!==undefined)el.checked=d.checked;} }
   if (focusedName) {
     const el = [...app.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].find(e=>e.name===focusedName);
     if(el){el.focus({preventScroll:true}); if(el instanceof HTMLInputElement && cursor!==null) try{el.setSelectionRange(cursor,cursor);}catch{/* non-text */}}
@@ -392,12 +461,16 @@ async function perform(fn: () => Promise<unknown>, success = '') {
   finally { if(epoch===routeEpoch){busy=false;render();} }
 }
 app.addEventListener('input', e => {
-  const el=e.target as HTMLInputElement; if(el.name==='code') draftCode=el.value.replace(/\D/g,'').slice(0,6);
+  const el=e.target as HTMLInputElement;
+  if(el.type==='number' && el.closest('form[data-form="settings"]')){editSetting(el);return;}
+  if(el.name==='code') draftCode=el.value.replace(/\D/g,'').slice(0,6);
   if(el.name==='playerName')draftName=el.value;
   if(el.name==='teamName')draftTeamName=el.value;
 });
 app.addEventListener('change', e => {
-  const el=e.target as HTMLSelectElement; if(el.name==='playerTeam')draftTeam=el.value;
+  const el=e.target as HTMLInputElement | HTMLSelectElement;
+  if(el.closest('form[data-form="settings"]')){if(!(el instanceof HTMLInputElement && el.type==='number'))editSetting(el);return;}
+  if(el.name==='playerTeam')draftTeam=el.value;
   if(el.name==='pairGame')pairGameId=el.value;
   if(el.name==='newTeam'){draftTeamChange=el.value;render();return;}
   if(el.dataset.move && game){const p=game.players?.[el.dataset.move];if(p)void perform(()=>api.movePlayer(id,el.dataset.move!,p,el.value));}
@@ -420,10 +493,7 @@ app.addEventListener('submit', e => {
     const roomId=id, teamId=String(d.get('newTeam')??''), epoch=routeEpoch;
     void perform(async()=>{await api.changePlayerTeam(roomId,teamId);if(epoch===routeEpoch){teamEditorOpen=false;draftTeamChange='';}},'Team updated.');
   }
-  if(f.dataset.form==='settings' && game){
-    const s: Settings={mode:d.get('mode')==='individual'?'individual':'teams',correctPoints:Number(d.get('correctPoints')),incorrectPoints:Number(d.get('incorrectPoints')),eliminateOnIncorrect:d.has('eliminateOnIncorrect'),answerTimeSeconds:Number(d.get('answerTimeSeconds')),skipFinalBuzz:d.has('skipFinalBuzz'),midGameJoin:d.has('midGameJoin'),sound:d.has('sound')};
-    void perform(()=>api.saveSettings(id,s),'Settings saved.');
-  }
+  if(f.dataset.form==='settings')void flushSettings();
 });
 app.addEventListener('click', async e => {
   const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team]');
@@ -459,6 +529,7 @@ app.addEventListener('click', async e => {
     return;
   }
   const action=target.dataset.action;
+  if(action==='retry-settings'){if(isHostLobby())void flushSettings();return;}
   if(action==='scan-display'){
     const canPair=()=>role==='host' && !!game && game.owner===uid && game.state.phase!=='ended';
     if(!canPair() || busy || !connected)return;
@@ -501,6 +572,7 @@ app.addEventListener('click', async e => {
   if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
   if(action==='buzz' && game){const g=game;void perform(async()=>{await api.buzz(id,g,uid);});return;}
   if(game && role==='host' && action){
+    if(action==='start' && !canStartGame(game))return;
     const question=game.state.question, generation=game.state.generation;
     if(action==='end' && !await confirmDialog({title:'End game?',description:'The quiz will end and the final scores and statistics will be displayed.',confirmLabel:'End game',danger:true}))return;
     if(action==='restart' && !await confirmDialog({title:'Restart question?',description:'All attempts and scoring changes for the current question will be discarded.',confirmLabel:'Restart question',danger:true}))return;
@@ -516,7 +588,7 @@ window.addEventListener('storage', event => {
   if (event.key === themeKey && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue);
 });
 window.addEventListener('popstate',()=>void loadRoute());
-api.monitorConnection(value=>{connected=value;render();if(value && !loading && role==='home') void refreshHistory();});
+api.monitorConnection(value=>{connected=value;render();if(value && !loading && role==='home') void refreshHistory();if(value && isHostLobby() && settingsEdits.pending)void flushSettings();});
 // Repaint only the countdown, so a ticking clock never steals focus or rebuilds buttons.
 let lastCountdownKey = '', lastCountdownSlot = '';
 function playCountdownCue(remaining: number) {

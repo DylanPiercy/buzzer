@@ -228,7 +228,7 @@ export function presence(id: string, uid: string): () => void {
   });
   return () => { stopped = true; unsubscribe(); void remove(connection).catch(() => {}); };
 }
-export async function saveSettings(id: string, settings: Settings) { await set(roomRef(id, 'settings'), settings); }
+export async function saveSettings(id: string, settings: Partial<Settings>) { await update(roomRef(id, 'settings'), settings); }
 export async function addTeam(id: string, name: string, teamId?: string) {
   name = name.trim();
   const nameKey = teamNameKey(name);
