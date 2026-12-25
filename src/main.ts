@@ -1,0 +1,252 @@
+import './style.css';
+import QRCode from 'qrcode';
+import { canBuzz, canUndo, competitorId, eligible, roster, statistics, type Game, type Action, type Stats, type Settings } from './game';
+import * as api from './firebase';
+
+const app = document.querySelector<HTMLDivElement>('#app')!;
+const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+const checked = (v: boolean) => v ? 'checked' : '';
+const selected = (v: boolean) => v ? 'selected' : '';
+const disabled = (v: boolean) => v ? 'disabled' : '';
+const btn = (label: string, action: string, style = '', off = false) => `<button type="button" data-action="${action}" class="button ${style}" ${disabled(off)}>${label}</button>`;
+const icon = '<span class="brand-icon" aria-hidden="true">ϟ</span>';
+let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' = 'home';
+let game: Game | null = null, connected = false, busy = false, error = '', notice = '', loading = true;
+let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
+let routeEpoch = 0;
+let previousBuzz = '';
+let draftName = '', draftTeam = '', draftCode = '', draftTeamName = '';
+let wake: WakeLockSentinel | undefined;
+let audioContext: AudioContext | undefined;
+const qrCache = new Map<string,string>();
+const qrPending = new Set<string>();
+function routeLink(kind: string, gameId: string) { return new URL(`/${kind}/${gameId}`, location.origin).href; }
+function joinLink(code: string) { return new URL(`/join?code=${code}`, location.origin).href; }
+function copyRow(url: string, label: string) { return `<div class="copy-row"><span class="url">${esc(url)}</span><button type="button" class="button small" data-copy="${esc(url)}">${label}</button></div>`; }
+function qr(code: string) {
+  const url = joinLink(code);
+  if (!qrCache.has(url) && !qrPending.has(url)) {
+    qrPending.add(url);
+    void QRCode.toDataURL(url, { width: 260, margin: 2, color: { dark: '#101b28', light: '#ffffff' } }).then(data => {
+      qrCache.set(url, data); qrPending.delete(url); render();
+    }).catch(() => { qrPending.delete(url); });
+  }
+  return qrCache.has(url) ? `<img class="qr" src="${qrCache.get(url)}" alt="Scan to join game ${esc(code)}">` : '<div class="qr placeholder">QR</div>';
+}
+function go(path: string) { history.pushState(null, '', path); void loadRoute(); }
+function playBuzz() {
+  if (!audioContext || audioContext.state !== 'running') return;
+  const oscillator = audioContext.createOscillator(), gain = audioContext.createGain();
+  oscillator.type = 'triangle'; oscillator.frequency.setValueAtTime(740, audioContext.currentTime);
+  oscillator.frequency.setValueAtTime(520, audioContext.currentTime + .13);
+  gain.gain.setValueAtTime(.13, audioContext.currentTime);
+  gain.gain.exponentialRampToValueAtTime(.001, audioContext.currentTime + .24);
+  oscillator.connect(gain).connect(audioContext.destination); oscillator.start(); oscillator.stop(audioContext.currentTime + .25);
+}
+function enableAudio() {
+  try { audioContext ??= new AudioContext(); void audioContext.resume().catch(() => {}); } catch { /* optional audio */ }
+}
+async function wakeScreen() {
+  if (wake && (role !== 'player' && role !== 'display' || game?.state.phase === 'ended')) { await wake.release().catch(() => {}); wake = undefined; }
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || (role !== 'player' && role !== 'display') || game?.state.phase === 'ended' || wake && !wake.released) return;
+  try { wake = await navigator.wakeLock.request('screen'); } catch { /* optional, requires HTTPS or localhost */ }
+}
+document.addEventListener('visibilitychange', () => { void wakeScreen(); });
+const online = (playerId: string) => !!Object.keys(game?.presence?.[playerId] ?? {}).length;
+const names = (g: Game) => ({ ...roster(g.players, g.teams, g.settings), ...g.state.competitors });
+function setPresence() {
+  const key = game && ((role === 'host' && game.owner === uid) || (role === 'player' && game.players?.[uid])) ? id + ':' + uid : '';
+  if (key === presenceKey) return;
+  unpresence?.(); unpresence = undefined; presenceKey = key;
+  if (key) unpresence = api.presence(id, uid);
+}
+async function loadRoute() {
+  const epoch = ++routeEpoch; unwatch?.(); unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = '';
+  const [, path = '', gameId = ''] = location.pathname.split('/');
+  role = path === 'join' ? 'join' : ['host','player','display'].includes(path) ? path as typeof role : 'home';
+  id = gameId; draftCode = new URLSearchParams(location.search).get('code') ?? '';
+  render();
+  try {
+    uid = (await api.identity()).uid;
+    if (epoch !== routeEpoch) return;
+    if (role === 'join' && /^\d{6}$/.test(draftCode)) { const found = await api.findGame(draftCode); if (epoch === routeEpoch) go('/player/' + found); return; }
+    if (role === 'home' || role === 'join') { loading = false; render(); return; }
+    if (!/^[a-f0-9-]{20,40}$/.test(id)) throw new Error('Invalid game link.');
+    unwatch = api.watchGame(id, incoming => {
+      if (epoch !== routeEpoch) return;
+      game = incoming; loading = false;
+      if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
+      else if (role === 'host' && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
+      if (game && game.state.buzz) {
+        const key = game.state.buzz.playerId;
+        if (previousBuzz !== key && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
+        previousBuzz = key;
+      } else previousBuzz = '';
+      setPresence(); render(); void wakeScreen();
+    }, () => { if (epoch !== routeEpoch) return; game = null; loading = false; error = 'This game is unavailable or has expired.'; render(); });
+  } catch (e) { if (epoch !== routeEpoch) return; loading = false; error = explain(e); render(); }
+}
+function explain(e: unknown): string {
+  const s = e instanceof Error ? e.message : String(e);
+  if (/permission.denied/i.test(s)) return 'This action was not permitted. The game may have changed, closed or expired.';
+  if (/network|failed to fetch/i.test(s)) return 'Unable to connect. Check your internet connection or Firebase emulators.';
+  return s;
+}
+function header() {
+  return `<header class="topbar"><a class="brand" href="/" data-nav="/">${icon}<span>buzzer<span class="brand-dot">.</span></span></a><div class="header-right">${role !== 'home' && role !== 'join' ? `<span class="role-tag">${role}</span>` : ''}<span class="connection ${connected ? 'online' : ''}"><span></span>${connected ? 'Connected' : 'Offline'}</span></div></header>`;
+}
+function shell(content: string, css = '') {
+  return `${header()}<main class="container ${css}">${error ? `<div class="alert error" role="alert">${esc(error)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${notice ? `<div class="alert notice" role="status">${esc(notice)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${content}</main>`;
+}
+function home() {
+  const sessions = api.hostedRooms(uid);
+  return `<section class="hero"><div class="hero-mark">ϟ</div><h1>Ready to<br><em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><div class="card-icon">＋</div><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><div class="card-icon">→</div><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<a class="session" href="/host/${r.id}" data-nav="/host/${r.id}"><span>Game ${esc(r.code)}</span><span>Reopen →</span></a>`).join('')}</section>` : ''}`;
+}
+function joinPanel() {
+  return `<section class="panel narrow"><h1>Join a game</h1><form data-form="join-code"><label for="code">Game code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="${esc(draftCode)}" required><button class="button primary" ${disabled(busy || !connected)}>Find game</button></form></section>`;
+}
+function invite(g: Game, display = false) {
+  return `<section class="panel invite"><div><h2>Join the quiz</h2><div class="join-code">${esc(g.code)}</div><p>Enter this code or scan the QR code.</p>${!display ? copyRow(joinLink(g.code), 'Copy link') : ''}</div>${qr(g.code)}</section>`;
+}
+function playerList(g: Game, editable: boolean) {
+  const teams = Object.entries(g.teams ?? {});
+  const players = Object.entries(g.players ?? {});
+  const list = (items: typeof players) => items.length ? items.map(([pid,p]) => `<li class="person"><span class="presence ${online(pid) ? 'present' : ''}" title="${online(pid) ? 'Connected' : 'Disconnected'}"></span><span>${esc(p.name)}</span>${editable && g.settings.mode === 'teams' && teams.length ? `<select aria-label="Team for ${esc(p.name)}" data-move="${esc(pid)}">${!p.teamId || !g.teams?.[p.teamId] ? '<option value="" disabled selected>Assign team</option>' : ''}${teams.map(([tid,t]) => `<option value="${esc(tid)}" ${selected(p.teamId === tid)}>${esc(t.name)}</option>`).join('')}</select>` : ''}${!editable && g.settings.mode === 'teams' ? `<span class="muted">${esc(g.teams?.[p.teamId ?? '']?.name ?? 'Unassigned')}</span>` : ''}${editable ? `<button type="button" class="text-button" data-remove-player="${esc(pid)}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}</li>`).join('') : '<li class="muted empty">No players yet</li>';
+  return `<section class="panel"><div class="section-heading"><h2>Players</h2><span class="count">${players.length} joined · ${players.filter(([pid]) => online(pid)).length} online</span></div><ul class="people">${list(players)}</ul>${editable && g.settings.mode === 'teams' ? `<h3>Teams</h3><ul class="people">${teams.map(([tid,t]) => `<li class="person"><span>${esc(t.name)}</span><span class="muted">${players.filter(([,p])=>p.teamId===tid).length} members</span><button type="button" class="text-button" data-rename-team="${esc(tid)}">Rename</button><button type="button" class="text-button" data-remove-team="${esc(tid)}" ${disabled(players.some(([,p]) => p.teamId === tid))}>Remove</button></li>`).join('') || '<li class="muted">Create at least two teams.</li>'}</ul><form data-form="team" class="inline-form"><input name="teamName" aria-label="Team name" maxlength="32" placeholder="New team name" value="${esc(draftTeamName)}" required><button class="button" ${disabled(busy || !connected)}>Add team</button></form>` : ''}</section>`;
+}
+function settings(g: Game) {
+  const s = g.settings;
+  return `<section class="panel"><h2>Game settings</h2><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(s.mode==='teams')}>Teams</option><option value="individual" ${selected(s.mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" value="${s.correctPoints}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" value="${s.incorrectPoints}" required></label></div>${([['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(s[key])}><span>${label}</span></label>`).join('')}<button class="button" ${disabled(busy || !connected)}>Save settings</button></form></section>`;
+}
+function hostLobby(g: Game) {
+  const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
+  const unassigned = g.settings.mode === 'teams' && Object.values(g.players ?? {}).some(p => !p.teamId || !g.teams?.[p.teamId]);
+  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',busy || !connected || count<2 || unassigned)}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack">${settings(g)}<section class="panel"><h2>Big screen</h2><p>Open this read-only view on a TV or projector.</p>${copyRow(routeLink('display',id),'Copy URL')}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></section></div></div>`;
+}
+function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
+  return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
+}
+function availability(g: Game) {
+  const rows = Object.values(names(g));
+  return `<section class="panel"><h2>${g.settings.mode === 'teams' ? 'Teams' : 'Players'}</h2><ul class="status-list">${rows.map(c => {
+    const out = !!g.state.excluded?.[c.id], active = g.state.buzz?.competitorId === c.id || g.state.finalCompetitor === c.id;
+    const pending = !g.state.competitors?.[c.id];
+    return `<li><span>${esc(c.name)}</span><span class="pill ${out ? 'out' : active ? 'active' : pending ? 'pending' : 'ready'}">${out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : 'Eligible'}</span></li>`;
+  }).join('') || '<li class="muted">No competitors yet</li>'}</ul></section>`;
+}
+function stage(g: Game, host = false) {
+  const s = g.state, b = s.buzz;
+  let headline = 'Buzzers open', detail = 'Waiting for a buzz', cls = 'stage-ready';
+  if (s.phase === 'paused') { headline = 'Game paused'; detail = 'Waiting for the host'; cls = 'stage-paused'; }
+  else if (b) { headline = names(g)[b.competitorId]?.name ?? 'Competitor'; detail = g.settings.mode === 'teams' ? `${g.players?.[b.playerId]?.name ?? 'Player'} buzzed in` : 'Buzzed in'; cls = 'stage-buzzed'; }
+  else if (s.phase === 'final') { headline = names(g)[s.finalCompetitor!]?.name ?? 'Final competitor'; detail = 'Final competitor · no buzz needed'; cls = 'stage-buzzed'; }
+  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span><div class="stage-symbol">ϟ</div><h1>${esc(headline)}</h1><p>${esc(detail)}</p>${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',busy || !connected)}${btn('✕ Incorrect','incorrect','danger',busy || !connected)}${b ? btn('Dismiss buzz','dismiss','secondary',busy || !connected) : ''}</div>` : ''}</section>`;
+}
+function hostGame(g: Game) {
+  const off = busy || !connected;
+  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${stage(g,true)}<section class="toolbar">${btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn('Undo last action','undo','',off || !canUndo(g.state))}${btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}`;
+}
+function joinPlayer(g: Game) {
+  const teams = Object.entries(g.teams ?? {});
+  if (g.state.phase==='ended' || g.state.phase!=='lobby' && !g.settings.midGameJoin) return '<section class="panel narrow"><h1>Joining closed</h1><p>Ask the host to create a new game.</p></section>';
+  if (g.owner === uid) return '<section class="panel narrow"><h1>You are the host</h1><p>Use a different browser profile or device to join as a player.</p></section>';
+  return `<section class="panel narrow"><span class="eyebrow">GAME ${esc(g.code)}</span><h1>Join the table.</h1><form data-form="player"><label>Your name<input name="playerName" maxlength="32" autocomplete="nickname" value="${esc(draftName)}" required></label>${g.settings.mode==='teams' ? `<label>Your team<select name="playerTeam" required><option value="">Choose a team</option>${teams.map(([tid,t]) => `<option value="${esc(tid)}" ${selected(draftTeam===tid)}>${esc(t.name)}</option>`).join('')}</select></label>` : ''}<button class="button primary" ${disabled(busy || !connected || (g.settings.mode==='teams' && !teams.length))}>Join game →</button></form>${g.settings.mode==='teams' && !teams.length ? '<p class="muted">Waiting for the host to create teams.</p>' : ''}</section>`;
+}
+function playerView(g: Game) {
+  const p = g.players?.[uid];
+  if (!p) return joinPlayer(g);
+  const s = g.state, cid = competitorId(uid,p,g.settings);
+  if (s.phase==='ended') return results(g,false);
+  let label = 'WAITING', description = 'Waiting for the host to start.', style = 'waiting';
+  const ready = connected && !busy && canBuzz(s,uid,p,g.settings);
+  if (!connected) { label='OFFLINE'; description='Reconnecting to the game…'; style='waiting'; }
+  else if (s.phase==='paused') { label='PAUSED'; description='Waiting for the host to resume.'; }
+  else if (cid && s.excluded?.[cid]) { label='ELIMINATED'; description='You can try again on the next question.'; style='eliminated'; }
+  else if (s.phase==='final' && s.finalCompetitor===cid) { label='YOUR TURN'; description='Give your answer to the host. No buzz needed.'; style='answering'; }
+  else if (s.buzz && s.buzz.playerId===uid) { label='YOU BUZZED'; description='Give your answer to the host.'; style='answering'; }
+  else if (s.buzz && s.buzz.competitorId===cid) { label='YOUR TEAM'; description='Your team is answering.'; style='answering'; }
+  else if (s.phase==='open' && cid && !s.competitors?.[cid]) { label='WAITING'; description='You will be eligible from the next question.'; }
+  else if (ready) { label='BUZZ'; description='Tap when you know the answer.'; style='ready'; }
+  else if (busy) { label='SENDING'; description='Waiting for confirmation…'; }
+  else if (s.phase!=='lobby') { label='LOCKED'; description='Waiting for the current answer.'; }
+  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-bolt">ϟ</span><span>${label}</span></button><p class="player-status" role="status">${description}</p></section>`;
+}
+function displayView(g: Game) {
+  if (g.state.phase==='ended') return results(g,false);
+  return `<div class="page-heading"><div><span class="eyebrow">QUIZ DISPLAY</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns">${invite(g,true)}${playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
+}
+function results(g: Game, host: boolean) {
+  const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
+  const metrics = [['Most buzzes','buzzes'],['Most correct','correct'],['Most incorrect','incorrect']] as const;
+  return `<section class="results-hero"><span class="eyebrow">FINAL RESULTS · ${g.state.completed} QUESTIONS</span><div class="trophy">★</div><h1>${esc(winners.map(r=>r.name).join(' & ') || 'No winner')}</h1><p>${winners.length>1?'Joint winners': 'Winner'} · ${rows[0]?.points ?? 0} ${rows[0]?.points === 1 ? 'point' : 'points'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,'Final leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}<a class="button primary" href="/" data-nav="/">Back to home</a></div>`;
+}
+function render() {
+  // Preserve unsaved form text and focus during incoming realtime updates.
+  const active = document.activeElement;
+  const form = active instanceof HTMLElement ? active.closest('form') : null;
+  const drafts = new Map<string, {value:string; checked?:boolean}>();
+  if (form?.dataset.form === 'settings') for (const el of form.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')) drafts.set(el.name,{value:el.value,...(el instanceof HTMLInputElement && el.type==='checkbox'?{checked:el.checked}:{})});
+  const focusedName = active instanceof HTMLInputElement || active instanceof HTMLSelectElement ? active.name : '';
+  const cursor = active instanceof HTMLInputElement && ['text','search','tel','url','password'].includes(active.type) ? active.selectionStart : null;
+  let content = '';
+  if (loading) content='<div class="loading" role="status">Connecting to Buzzer…</div>';
+  else if (role==='home') content=home();
+  else if (role==='join') content=joinPanel();
+  else if (!game) content='<section class="panel narrow"><h1>Game unavailable</h1><a href="/" data-nav="/" class="button">Back to home</a></section>';
+  else if (role==='host') content=game.state.phase==='lobby'?hostLobby(game):game.state.phase==='ended'?results(game,true):hostGame(game);
+  else if (role==='player') content=playerView(game);
+  else content=displayView(game);
+  app.innerHTML = shell(content, role==='display'?'display-container':role==='player'?'player-container':'');
+  if (drafts.size) for (const el of app.querySelectorAll<HTMLInputElement|HTMLSelectElement>('form[data-form="settings"] input,form[data-form="settings"] select')) { const d=drafts.get(el.name); if(d){el.value=d.value;if(el instanceof HTMLInputElement && d.checked!==undefined)el.checked=d.checked;} }
+  if (focusedName) {
+    const el = [...app.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].find(e=>e.name===focusedName);
+    if(el){el.focus({preventScroll:true}); if(el instanceof HTMLInputElement && cursor!==null) try{el.setSelectionRange(cursor,cursor);}catch{/* non-text */}}
+  }
+}
+async function perform(fn: () => Promise<unknown>, success = '') {
+  if (busy || !connected) return;
+  const epoch=routeEpoch; busy=true; error=notice=''; render();
+  try { await fn(); if(epoch===routeEpoch) notice=success; }
+  catch(e){if(epoch===routeEpoch)error=explain(e);}
+  finally { if(epoch===routeEpoch){busy=false;render();} }
+}
+app.addEventListener('input', e => {
+  const el=e.target as HTMLInputElement; if(el.name==='code') draftCode=el.value.replace(/\D/g,'').slice(0,6);
+  if(el.name==='playerName')draftName=el.value;
+  if(el.name==='teamName')draftTeamName=el.value;
+});
+app.addEventListener('change', e => {
+  const el=e.target as HTMLSelectElement; if(el.name==='playerTeam')draftTeam=el.value;
+  if(el.dataset.move && game){const p=game.players?.[el.dataset.move];if(p)void perform(()=>api.movePlayer(id,el.dataset.move!,p,el.value));}
+});
+app.addEventListener('submit', e => {
+  e.preventDefault(); enableAudio();
+  const f=e.target as HTMLFormElement, d=new FormData(f);
+  if(f.dataset.form==='join-code')void perform(async()=>go('/player/'+await api.findGame(String(d.get('code')))));
+  if(f.dataset.form==='player')void perform(()=>api.join(id,String(d.get('playerName')),String(d.get('playerTeam')??'')||undefined));
+  if(f.dataset.form==='team')void perform(async()=>{await api.addTeam(id,String(d.get('teamName')));draftTeamName='';});
+  if(f.dataset.form==='settings' && game){
+    const s: Settings={mode:d.get('mode')==='individual'?'individual':'teams',correctPoints:Number(d.get('correctPoints')),incorrectPoints:Number(d.get('incorrectPoints')),skipFinalBuzz:d.has('skipFinalBuzz'),midGameJoin:d.has('midGameJoin'),sound:d.has('sound')};
+    void perform(()=>api.saveSettings(id,s),'Settings saved.');
+  }
+});
+app.addEventListener('click', e => {
+  const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team]');
+  if(!target)return; enableAudio(); void wakeScreen();
+  if(target.dataset.nav){e.preventDefault();go(target.dataset.nav);return;}
+  if(target.dataset.copy){void (async()=>{try{await navigator.clipboard.writeText(target.dataset.copy!);notice='Link copied.';}catch{window.prompt('Copy this link:',target.dataset.copy);}render();})();return;}
+  if(target.dataset.removePlayer){if(confirm('Remove this player?'))void perform(()=>api.removePlayer(id,target.dataset.removePlayer!));return;}
+  if(target.dataset.removeTeam){if(confirm('Remove this team?'))void perform(()=>api.removeTeam(id,target.dataset.removeTeam!));return;}
+  if(target.dataset.renameTeam && game){const t=target.dataset.renameTeam;const name=prompt('Team name',game.teams?.[t]?.name);if(name?.trim())void perform(()=>api.addTeam(id,name,t));return;}
+  const action=target.dataset.action;
+  if(action==='clear'){error=notice='';render();return;}
+  if(action==='sound'){notice='Sound enabled on this device.';render();return;}
+  if(action==='fullscreen'){if(!document.documentElement.requestFullscreen){notice='Full screen is unavailable in this browser.';render();return;}void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{notice='Full screen is unavailable in this browser.';render();});return;}
+  if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
+  if(action==='buzz' && game){const g=game;void perform(async()=>{await api.buzz(id,g,uid);});return;}
+  if(game && role==='host' && action){const g=game;if(action==='end'&&!confirm('End the game and show final results?'))return;if(action==='restart'&&!confirm('Discard all attempts for this question?'))return;void perform(()=>api.hostAction(id,g,action as Action));}
+});
+window.addEventListener('popstate',()=>void loadRoute());
+api.monitorConnection(value=>{connected=value;render();});
+setInterval(()=>{if(game && game.expiresAt<=api.now()){game=null;error='This game has expired.';unwatch?.();setPresence();render();}},1000);
+void loadRoute();
