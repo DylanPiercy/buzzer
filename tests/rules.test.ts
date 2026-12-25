@@ -47,8 +47,8 @@ describe('Realtime Database security',()=>{
  it('rejects spoofed, stale, spectator and out-of-window buzzes',async()=>{const g=await seed(),generation=g.state.generation;const r=path+'/state/buzz';await assertFails(set(ref(db('a'),r),{playerId:'b',competitorId:'blue',generation}));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'blue',generation}));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:generation-1}));await assertFails(set(ref(db('viewer'),r),{playerId:'viewer',competitorId:'red',generation}));await assertSucceeds(set(ref(db('host'),path+'/state'),{...g.state,phase:'paused'}));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation}));});
  it('blocks joining after start by default, but permits self-join in lobby',async()=>{await seed();await assertFails(join('late','Late','red'));await assertFails(set(ref(db('a'),path+'/players/a/name'),'New name'));});
  it('enforces team exclusion and host judgement',async()=>{const g=await seed();await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:next.generation}));});
- it('allows only the lobby host to change the boolean elimination setting',async()=>{const g=game();await assertSucceeds(set(ref(db('host'),path),g));const setting=path+'/settings/eliminateOnIncorrect';await assertSucceeds(set(ref(db('host'),setting),false));await assertFails(set(ref(db('viewer'),setting),true));await assertFails(set(ref(db('host'),setting),'false'));expect((await get(ref(db('host'),setting))).val()).toBe(false);});
- it.each(['displayAnimations','gameSoundEffects','countdownSoundEffects'] as const)('allows only the lobby host to change %s',async(key)=>{
+ it('allows only the host to change the boolean elimination setting',async()=>{const g=game();await assertSucceeds(set(ref(db('host'),path),g));const setting=path+'/settings/eliminateOnIncorrect';await assertSucceeds(set(ref(db('host'),setting),false));await assertFails(set(ref(db('viewer'),setting),true));await assertFails(set(ref(db('host'),setting),'false'));expect((await get(ref(db('host'),setting))).val()).toBe(false);});
+ it.each(['displayAnimations','gameSoundEffects','countdownSoundEffects'] as const)('allows only the host to change %s',async(key)=>{
   await assertSucceeds(set(ref(db('host'),path),game()));
   const setting=path+'/settings/'+key;
   await assertSucceeds(set(ref(db('host'),setting),false));
@@ -56,13 +56,13 @@ describe('Realtime Database security',()=>{
   await assertFails(set(ref(db('host'),setting),'false'));
   expect((await get(ref(db('host'),setting))).val()).toBe(false);
   await env.clearDatabase();await seed();
-  await assertFails(set(ref(db('host'),setting),false));
+  await assertSucceeds(set(ref(db('host'),setting),false));
  });
  it('allows legacy rooms without effect settings',async()=>{
   const g=game();delete g.settings.displayAnimations;delete g.settings.gameSoundEffects;delete g.settings.countdownSoundEffects;
   await assertSucceeds(set(ref(db('host'),path),g));
  });
- it('permits a fresh buzz from the same team when elimination is disabled',async()=>{const g=await seed(false);const r=path+'/state/buzz';await assertFails(set(ref(db('host'),path+'/settings/eliminateOnIncorrect'),true));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:next.generation}));const reopened=transition(next,'reopen',current);await assertSucceeds(set(ref(db('host'),path+'/state'),reopened));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:reopened.generation}));});
+ it('permits a fresh buzz from the same team when elimination is disabled',async()=>{const g=await seed(false);const r=path+'/state/buzz';await assertSucceeds(set(ref(db('host'),path+'/settings/eliminateOnIncorrect'),true));await assertSucceeds(set(ref(db('host'),path+'/settings/eliminateOnIncorrect'),false));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:next.generation}));const reopened=transition(next,'reopen',current);await assertSucceeds(set(ref(db('host'),path+'/state'),reopened));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:reopened.generation}));});
  it('retains a disconnected player and permits reconnecting with the same identity during a game',async()=>{
   const g=await seed();const playerRef=ref(db('a'),path+'/players/a');
   const original=(await get(playerRef)).val();
@@ -236,7 +236,7 @@ describe('Realtime Database security',()=>{
   await assertSucceeds(set(ref(db('host'),path+'/state'),transition(g.state,'end',g)));
   await assertFails(rename('a','Alice','Alicia'));
  });
- it('permits only host lobby countdown settings within 3–15 seconds or off',async()=>{
+ it('permits only host countdown settings within 3–15 seconds or off',async()=>{
   const g=game();await assertSucceeds(set(ref(db('host'),path),g));
   const setting=path+'/settings/answerTimeSeconds';
   for(const seconds of [0,3,15,5]) await assertSucceeds(set(ref(db('host'),setting),seconds));
@@ -252,15 +252,20 @@ describe('Realtime Database security',()=>{
   const room=(await get(ref(db('host'),path))).val() as Game;
   const state=transition(room.state,'start',room);
   await assertSucceeds(set(ref(db('host'),path+'/state'),state));
-  await assertFails(set(ref(db('host'),path+'/settings/answerTimeSeconds'),10));
+  await assertSucceeds(set(ref(db('host'),path+'/settings/answerTimeSeconds'),10));
   const r=ref(db('a'),path+'/state/buzz');
   const buzz={playerId:'a',competitorId:'red',generation:state.generation};
   await assertFails(set(r,buzz));
-  await assertFails(set(r,{...buzz,answerStartedAt:Date.now()+60000}));
-  await assertFails(set(r,{...buzz,answerStartedAt:Date.now()-60000}));
-  const result=await assertSucceeds(runTransaction(r,current=>current===null?{...buzz,answerStartedAt:serverTimestamp()}:undefined,{applyLocally:false}));
+  await assertFails(set(r,{...buzz,answerDurationMs:10000,answerStartedAt:Date.now()+60000}));
+  await assertFails(set(r,{...buzz,answerDurationMs:10000,answerStartedAt:Date.now()-60000}));
+  await assertFails(set(r,{...buzz,answerStartedAt:serverTimestamp()}));
+  await assertFails(set(r,{...buzz,answerDurationMs:5000,answerStartedAt:serverTimestamp()}));
+  const result=await assertSucceeds(runTransaction(r,current=>current===null?{...buzz,answerDurationMs:10000,answerStartedAt:serverTimestamp()}:undefined,{applyLocally:false}));
   expect(result.committed).toBe(true);
   const accepted=(await get(r)).val();
+  expect(accepted.answerDurationMs).toBe(10000);
+  await assertSucceeds(set(ref(db('host'),path+'/settings/answerTimeSeconds'),0));
+  expect((await get(r)).val().answerDurationMs).toBe(10000);
   expect(accepted.answerStartedAt).toBeGreaterThan(Date.now()-5000);
   expect(accepted.answerStartedAt).toBeLessThanOrEqual(Date.now()+1000);
   await assertFails(set(ref(db('a'),path+'/state/buzz/answerStartedAt'),serverTimestamp()));
@@ -419,7 +424,7 @@ describe('Display pairing security', () => {
  });
 });
 
-describe('partial lobby settings autosave', () => {
+describe('partial game settings autosave', () => {
  it('updates game mode and other individual settings for players while rejecting invalid and non-host edits', async () => {
   const g=game();await assertSucceeds(set(ref(db('host'),path),g));
   const settings=path+'/settings';
@@ -436,6 +441,38 @@ describe('partial lobby settings autosave', () => {
   const populated=(await get(ref(db('host'),path))).val() as Game;
   await assertSucceeds(set(ref(db('host'),path+'/state'),transition(populated.state,'start',populated)));
   await assertFails(update(ref(db('host'),settings),{mode:'teams'}));
+  await assertFails(update(ref(db('host'),settings),{mode:'teams',correctPoints:5}));
+  await assertSucceeds(update(ref(db('host'),settings),{correctPoints:5,incorrectPoints:-2}));
+  expect((await get(ref(db('viewer'),settings))).val()).toMatchObject({mode:'individual',correctPoints:5,incorrectPoints:-2});
+ });
+});
+
+describe('live settings permissions',()=>{
+ it('allows all non-mode settings in every live phase, but rejects non-host, invalid and ended edits',async()=>{
+  const g=await seed();
+  const settings=path+'/settings';
+  for(const phase of ['open','final','judged','paused'] as const){
+   await assertSucceeds(set(ref(db('host'),path+'/state'),{...g.state,phase}));
+   const changes={correctPoints:5,incorrectPoints:-3,eliminateOnIncorrect:false,answerTimeSeconds:15,skipFinalBuzz:false,midGameJoin:true,sound:false,displayAnimations:false,gameSoundEffects:false,countdownSoundEffects:false};
+   await assertSucceeds(update(ref(db('host'),settings),changes));
+   expect((await get(ref(db('viewer'),settings))).val()).toMatchObject(changes);
+   await assertFails(update(ref(db('viewer'),settings),{correctPoints:7}));
+   await assertFails(update(ref(db('host'),settings),{mode:'individual'}));
+   await assertFails(update(ref(db('host'),settings),{incorrectPoints:1}));
+   await assertFails(update(ref(db('host'),settings),{answerTimeSeconds:16}));
+  }
+  await assertSucceeds(set(ref(db('host'),path+'/state'),{...g.state,phase:'ended'}));
+  await assertFails(update(ref(db('host'),settings),{correctPoints:8}));
+  await assertFails(update(ref(db('host'),settings),{mode:'individual'}));
+ });
+ it('admits new players when enabled mid-game and prevents further joins when disabled again',async()=>{
+  await seed();
+  await assertFails(join('late','Late','red'));
+  await assertSucceeds(set(ref(db('host'),path+'/settings/midGameJoin'),true));
+  await assertSucceeds(join('late','Late','red'));
+  await assertSucceeds(set(ref(db('host'),path+'/settings/midGameJoin'),false));
+  await assertFails(join('later','Later','blue'));
+  await assertSucceeds(set(ref(db('late'),path+'/presence/late/returning'),true));
  });
 });
 
@@ -558,7 +595,11 @@ describe('mid-game player admission',()=>{
    await assertSucceeds(set(ref(db('host'),path+'/state'),{...started,phase}));
    await assertFails(join('late','Late',red));
    await assertFails(set(ref(db('late'),path+'/playerNames/n:late'),'late'));
-   await assertFails(set(ref(db('host'),path+'/settings/midGameJoin'),true));
+   if(phase==='ended')await assertFails(set(ref(db('host'),path+'/settings/midGameJoin'),true));
+   else{
+    await assertSucceeds(set(ref(db('host'),path+'/settings/midGameJoin'),true));
+    await assertSucceeds(set(ref(db('host'),path+'/settings/midGameJoin'),false));
+   }
   }
   const after=(await get(ref(db('host'),path))).val() as Game;
   expect(after.players).toEqual(before.players);

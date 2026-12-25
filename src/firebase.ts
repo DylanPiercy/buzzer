@@ -366,16 +366,25 @@ export async function removePlayer(id: string, uid: string) {
 export async function movePlayer(id: string, uid: string, _player: { name: string; joinedAt: number }, teamId: string) {
   await set(roomRef(id, `players/${uid}/teamId`), teamId);
 }
-export async function buzz(id: string, game: Game, uid: string): Promise<boolean> {
+export async function buzz(id: string, game: Game, uid: string, retrySettingsChange = true): Promise<boolean> {
   const player = game.players?.[uid];
   if (!canBuzz(game.state, uid, player, game.settings)) return false;
+  const duration = answerDurationMs(game.settings);
   const value = { playerId: uid, competitorId: competitorId(uid, player!, game.settings)!, generation: game.state.generation,
-    ...(answerDurationMs(game.settings) ? { answerStartedAt: serverTimestamp() } : {}) };
+    ...(duration ? { answerStartedAt: serverTimestamp(), answerDurationMs: duration } : {}) };
   try {
     const result = await runTransaction(roomRef(id, 'state/buzz'), current => current == null ? value : undefined, { applyLocally: false });
     return result.committed;
   } catch (e) {
-    if (String(e).toLowerCase().includes('permission_denied') || String(e).toLowerCase().includes('permission denied')) return false;
+    if (String(e).toLowerCase().includes('permission_denied') || String(e).toLowerCase().includes('permission denied')) {
+      if (retrySettingsChange) {
+        const latest = (await get(roomRef(id))).val() as Game | null;
+        if (latest && latest.state.generation === game.state.generation &&
+            answerDurationMs(latest.settings) !== duration)
+          return buzz(id, latest, uid, false);
+      }
+      return false;
+    }
     throw e;
   }
 }

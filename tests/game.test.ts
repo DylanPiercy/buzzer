@@ -79,7 +79,7 @@ describe('game engine',()=>{
 
 describe('answer countdown',()=>{
  const timed = (seconds=5, eliminate=true) => {
-  const g=fixture();g.settings.answerTimeSeconds=seconds;g.settings.eliminateOnIncorrect=eliminate;g.settings.incorrectPoints=-1;start(g);buz(g,'a','red');g.state.buzz!.answerStartedAt=10000;return g;
+  const g=fixture();g.settings.answerTimeSeconds=seconds;g.settings.eliminateOnIncorrect=eliminate;g.settings.incorrectPoints=-1;start(g);buz(g,'a','red');g.state.buzz!.answerStartedAt=10000;g.state.buzz!.answerDurationMs=seconds*1000;return g;
  };
  it('defaults to off and accepts only integer durations between 3 and 15 seconds',()=>{
   expect(defaults.answerTimeSeconds).toBe(0);
@@ -141,12 +141,40 @@ describe('answer countdown',()=>{
   expect(answerRemainingMs(g.state,g.settings,32000)).toBeUndefined();
  });
  it('does not count down for disabled or legacy settings or a final competitor without a buzz',()=>{
-  const g=timed();delete g.settings.answerTimeSeconds;
+  const g=timed();delete g.settings.answerTimeSeconds;delete g.state.buzz!.answerDurationMs;
   expect(answerRemainingMs(g.state,g.settings,20000)).toBeUndefined();
   g.settings.answerTimeSeconds=5;
   action(g,'incorrect');action(g,'reopen');buz(g,'c','blue');action(g,'incorrect');action(g,'reopen');
   expect(g.state.phase).toBe('final');
   expect(answerRemainingMs(g.state,g.settings,20000)).toBeUndefined();
+ });
+ it('keeps an accepted countdown duration on live settings changes, pause, resume and undo',()=>{
+  const g=timed();
+  g.settings.answerTimeSeconds=15;
+  expect(answerRemainingMs(g.state,g.settings,12000)).toBe(3000);
+  g.state=transition(g.state,'pause',g,12000);
+  g.settings.answerTimeSeconds=0;
+  expect(answerRemainingMs(g.state,g.settings,30000)).toBe(3000);
+  const resumed=transition(g.state,'resume',g,30000);
+  expect(answerRemainingMs(resumed,g.settings,31000)).toBe(2000);
+  g.state=transition(g.state,'undo',g,30000);
+  expect(answerRemainingMs(g.state,g.settings,31000)).toBe(2000);
+  g.state=transition(g.state,'correct',g,31000);
+  g.state=transition(g.state,'undo',g,32000);
+  expect(answerRemainingMs(g.state,g.settings,32000)).toBe(1000);
+ });
+ it('does not start a countdown on an existing untimed buzz when enabled',()=>{
+  const g=fixture();start(g);buz(g,'a','red');
+  g.settings.answerTimeSeconds=10;
+  expect(answerRemainingMs(g.state,g.settings,12000)).toBeUndefined();
+ });
+ it('uses new scoring and elimination settings only for subsequent judgements',()=>{
+  const g=fixture();start(g);buz(g,'a','red');action(g,'correct');action(g,'next');
+  g.settings.correctPoints=5;g.settings.incorrectPoints=-2;g.settings.eliminateOnIncorrect=false;
+  buz(g,'a','red');action(g,'incorrect');action(g,'reopen');
+  expect(g.state.excluded?.red).toBeUndefined();
+  buz(g,'a','red');action(g,'correct');
+  expect(statistics(g).find(r=>r.id==='red')).toMatchObject({correct:2,incorrect:1,points:4});
  });
  it('clears timer state on dismiss, restart, next question and end',()=>{
   for(const a of ['dismiss','restart','next','end'] as const){

@@ -8,7 +8,7 @@ export interface Team { name: string; nameKey?: string }
 export type Players = Record<string, Player>;
 export type Teams = Record<string, Team>;
 export interface Competitor { name: string; id: string }
-export interface Buzz { playerId: string; competitorId: string; generation: number; answerStartedAt?: number }
+export interface Buzz { playerId: string; competitorId: string; generation: number; answerStartedAt?: number; answerDurationMs?: number }
 export interface Attempt { question: number; competitorId: string; playerId?: string; result: 'correct' | 'incorrect' | 'dismissed'; buzzed: boolean; points: number }
 export interface StateCore {
   phase: Phase; question: number; completed: number; generation: number;
@@ -73,8 +73,13 @@ export function answerDurationMs(settings: Settings): number {
   const seconds = settings.answerTimeSeconds ?? 0;
   return Number.isInteger(seconds) && seconds >= 3 && seconds <= 15 ? seconds * 1000 : 0;
 }
+// The timer duration belongs to the accepted buzz, not the editable game settings.
+export function buzzAnswerDurationMs(state: StateCore, settings: Settings): number {
+  if (state.buzz?.answerStartedAt === undefined) return 0;
+  return state.buzz.answerDurationMs ?? answerDurationMs(settings);
+}
 export function answerRemainingMs(state: StateCore, settings: Settings, time: number): number | undefined {
-  const duration = answerDurationMs(settings), started = state.buzz?.answerStartedAt;
+  const duration = buzzAnswerDurationMs(state, settings), started = state.buzz?.answerStartedAt;
   if (!duration || started === undefined || !Number.isFinite(started) || (state.phase !== 'open' && state.phase !== 'paused')) return undefined;
   const remaining = state.phase === 'paused' ? state.pausedAnswerMs : duration - (time - started);
   return remaining === undefined ? undefined : Math.max(0, Math.min(duration, remaining));
@@ -113,8 +118,8 @@ export function transition(current: GameState, action: Action, game: Game, time 
     if (restored.buzz) {
       restored.buzz.generation = restored.generation;
       // Undoing a pause resumes the frozen countdown; other restores retain the original timer.
-      if (restored.phase === 'open' && current.phase === 'paused' && current.pausedAnswerMs !== undefined && answerDurationMs(game.settings)) {
-        restored.buzz.answerStartedAt = time - (answerDurationMs(game.settings) - current.pausedAnswerMs);
+      if (restored.phase === 'open' && current.phase === 'paused' && current.pausedAnswerMs !== undefined && buzzAnswerDurationMs(restored, game.settings)) {
+        restored.buzz.answerStartedAt = time - (buzzAnswerDurationMs(restored, game.settings) - current.pausedAnswerMs);
       }
     }
     return restored;
@@ -165,8 +170,8 @@ export function transition(current: GameState, action: Action, game: Game, time 
     state.resumePhase = state.phase as 'open' | 'final'; state.phase = 'paused';
   } else if (action === 'resume') {
     if (state.phase !== 'paused' || !state.resumePhase) throw new Error('Game is not paused.');
-    if (state.buzz && state.pausedAnswerMs !== undefined && answerDurationMs(game.settings)) {
-      state.buzz.answerStartedAt = time - (answerDurationMs(game.settings) - state.pausedAnswerMs);
+    if (state.buzz && state.pausedAnswerMs !== undefined && buzzAnswerDurationMs(state, game.settings)) {
+      state.buzz.answerStartedAt = time - (buzzAnswerDurationMs(state, game.settings) - state.pausedAnswerMs);
     }
     state.phase = state.resumePhase; delete state.resumePhase; delete state.pausedAnswerMs;
   } else if (action === 'end') {

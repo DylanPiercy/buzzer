@@ -1,6 +1,6 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { defaults, joiningOpen, joiningClosedMessage, playerAdmission, canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
+import { defaults, joiningOpen, joiningClosedMessage, playerAdmission, canBuzz, canUndo, competitorId, eligible, roster, statistics, buzzAnswerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
 import * as api from './firebase';
 import { vibrateAcceptedBuzz } from './buzz-feedback';
 import { ConnectionRecovery, connectionLabels, type ConnectionStatus } from './connection-recovery';
@@ -52,6 +52,7 @@ connectionAnnouncement.setAttribute('role','status');
 connectionAnnouncement.setAttribute('aria-live','polite');
 connectionAnnouncement.setAttribute('aria-atomic','true');
 document.body.append(connectionAnnouncement);
+let liveSettingsOpen = false;
 let settingsEdits = new SettingsEdits(), settingsSaving = false, settingsFailed = false;
 let settingsTimer: ReturnType<typeof setTimeout> | undefined;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
@@ -275,10 +276,16 @@ function returnFromClosedLobby() {
 function wasGuestInLobby(): boolean {
   return !!game && game.state.phase==='lobby' && (role==='player' || role==='display');
 }
+function canEditGameSettings(): boolean {
+  return role==='host' && !!game && game.owner===uid && game.state.phase!=='ended';
+}
+function hostActionsBlocked(): boolean {
+  return busy || !connected || settingsSaving || settingsEdits.pending;
+}
 function resetSettingsEdits(saveBeforeLeaving = false) {
   if(settingsTimer!==undefined)clearTimeout(settingsTimer);
   settingsTimer=undefined;
-  if(saveBeforeLeaving && isHostLobby() && connected && settingsEdits.pending){
+  if(saveBeforeLeaving && canEditGameSettings() && connected && settingsEdits.pending){
     const {patch,entries}=settingsEdits.batch();
     if(entries.size) void api.saveSettings(id,patch).catch(()=>{ /* the room may already have closed */ });
   }
@@ -309,10 +316,21 @@ function syncSettingsUi() {
   }
   const start=app.querySelector<HTMLButtonElement>('[data-action="start"]');
   if(start && isHostLobby() && game)start.disabled=!canStartGame(game);
+  const discard=app.querySelector<HTMLButtonElement>('[data-action="discard-settings"]');
+  if(discard)discard.hidden=settingsSaving || !settingsEdits.pending || (!settingsFailed && !settingsEdits.hasInvalid);
+  if(game && canEditGameSettings() && !isHostLobby()){
+    for(const button of app.querySelectorAll<HTMLButtonElement>('[data-action]')){
+      const action=button.dataset.action;
+      if(action && ['correct','incorrect','dismiss','next','reopen','restart','pause','resume','end','undo'].includes(action))
+        button.disabled=hostActionsBlocked() || (action==='undo' && !canUndo(game.state));
+    }
+    const toggle=app.querySelector<HTMLButtonElement>('[data-action="edit-game-settings"]');
+    if(toggle && liveSettingsOpen)toggle.disabled=settingsSaving || settingsEdits.pending;
+  }
 }
 async function flushSettings() {
   if(settingsTimer!==undefined)clearTimeout(settingsTimer);settingsTimer=undefined;
-  if(settingsSaving || !connected || !isHostLobby() || closingLobbyEpoch===routeEpoch) {syncSettingsUi();return;}
+  if(settingsSaving || !connected || !canEditGameSettings() || closingLobbyEpoch===routeEpoch) {syncSettingsUi();return;}
   const edits=settingsEdits, batch=edits.batch(), roomId=id, epoch=routeEpoch;
   if(!batch.entries.size){syncSettingsUi();return;}
   settingsSaving=true;settingsFailed=false;syncSettingsUi();
@@ -331,7 +349,7 @@ async function flushSettings() {
   }
 }
 function editSetting(el: HTMLInputElement | HTMLSelectElement) {
-  if(!isHostLobby() || !isSettingKey(el.name))return;
+  if(!canEditGameSettings() || busy || !isSettingKey(el.name) || (el.name==='mode' && !isHostLobby()))return;
   const numeric=el instanceof HTMLInputElement && el.type==='number';
   const raw=el instanceof HTMLInputElement && el.type==='checkbox' ? el.checked : el.value;
   settingsEdits.edit(el.name,raw);settingsFailed=false;syncSettingsUi();
@@ -363,7 +381,8 @@ function startRoomWatch() {
         if (game) recovery.roomReady(Date.now()); else recovery.roomUnavailable();
         connected = recovery.ready;
       }
-      if (!isHostLobby() && (settingsEdits.pending || settingsSaving)) resetSettingsEdits();
+      if (!isHostLobby()) settingsEdits.discard('mode');
+      if (!canEditGameSettings() && (settingsEdits.pending || settingsSaving)) resetSettingsEdits();
       if (!game || game.state.phase !== 'lobby' || game.settings.mode !== 'teams' || !game.players?.[uid]) { teamEditorOpen = false; draftTeamChange = ''; }
       if (game && (role === 'host' || role === 'stats')) api.rememberParticipation(id, game, uid);
       const event = game && connected ? gameEffect(effectsBaseline, game.state) : undefined;
@@ -371,7 +390,7 @@ function startRoomWatch() {
       if (!game || (effectsBaseline && game.state.generation !== effectsBaseline.generation)) clearDisplayEffects();
       effectsBaseline = game && connected ? game.state : undefined;
       setPresence(); render(); void wakeScreen();
-      if (initial && connected && isHostLobby() && settingsEdits.pending) void flushSettings();
+      if (initial && connected && canEditGameSettings() && settingsEdits.pending) void flushSettings();
       if (game && event) {
         if (event.kind === 'buzz' && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
         if (role === 'display') {
@@ -392,7 +411,7 @@ function startRoomWatch() {
 }
 async function loadRoute() {
   const wasDisplayFlow = isDisplayFlow();
-  resetSettingsEdits(closingLobbyEpoch!==routeEpoch); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  resetSettingsEdits(closingLobbyEpoch!==routeEpoch); liveSettingsOpen=false; const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
     : (path === 'display' && !gameId) || path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
@@ -499,11 +518,11 @@ function playerList(g: Game, editable: boolean) {
   return `<section class="panel"><div class="section-heading"><h2>Players</h2><span class="count">${players.length} joined · ${players.filter(([pid]) => online(pid)).length} online</span></div><ul class="people">${list(players)}</ul>${editable && g.settings.mode === 'teams' ? `<h3>Teams</h3><ul class="people">${teams.map(([tid,t]) => `<li class="person"><span>${esc(t.name)}</span><span class="muted">${players.filter(([,p])=>p.teamId===tid).length} members</span><button type="button" class="text-button" data-rename-team="${esc(tid)}" ${disabled(busy || !connected)}>Rename</button><button type="button" class="text-button" data-remove-team="${esc(tid)}" ${disabled(busy || !connected || players.some(([,p]) => p.teamId === tid))}>Remove</button></li>`).join('') || '<li class="muted">Create at least two teams.</li>'}</ul><form data-form="team" class="inline-form"><input name="teamName" aria-label="Team name" maxlength="32" placeholder="New team name" value="${esc(draftTeamName)}" required><button class="button" ${disabled(busy || !connected)}>Add team</button></form>` : ''}</section>`;
 }
 function settings(g: Game) {
-  const s=g.settings, mode=settingsEdits.value('mode',s.mode);
+  const s=g.settings, locked=g.state.phase!=='lobby', mode=locked?s.mode:settingsEdits.value('mode',s.mode);
   const correct=settingsEdits.value('correctPoints',String(s.correctPoints));
   const incorrect=settingsEdits.value('incorrectPoints',String(s.incorrectPoints));
   const countdown=Number(settingsEdits.value('answerTimeSeconds',String(s.answerTimeSeconds??0)));
-  return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(mode==='teams')}>Teams</option><option value="individual" ${selected(mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds"><option value="0" ${selected(countdown===0)}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(countdown===seconds)}>${seconds} seconds</option>`).join('')}</select><small>The timer is a visual and audible cue; the host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow new players to join during the game'],['sound','Buzzer sound (host and display)'],['countdownSoundEffects','Countdown sound effects (host and display)'],['gameSoundEffects','Game sound effects (display)'],['displayAnimations','Display animations']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(settingsEdits.value(key,s[key] ?? defaults[key] ?? false)===true)}><span>${label}</span></label>`).join('')}<button type="button" class="button small" data-action="retry-settings" ${settingsFailed?'':'hidden'}>Retry</button></form></section>`;
+  return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode" ${disabled(locked || busy)}><option value="teams" ${selected(mode==='teams')}>Teams</option><option value="individual" ${selected(mode==='individual')}>Individual</option></select>${locked?'<small>Game mode is locked after the quiz starts.</small>':''}</label><div class="setting-points"><label>Correct answer points<input name="correctPoints" ${disabled(busy)} type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" ${disabled(busy)} type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds" ${disabled(busy)}><option value="0" ${selected(countdown===0)}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(countdown===seconds)}>${seconds} seconds</option>`).join('')}</select><small>Changes apply to the next buzz, not a countdown already in progress. The host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow new players to join during the game'],['sound','Buzzer sound (host and display)'],['countdownSoundEffects','Countdown sound effects (host and display)'],['gameSoundEffects','Game sound effects (display)'],['displayAnimations','Display animations']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${disabled(busy)} ${checked(settingsEdits.value(key,s[key] ?? defaults[key] ?? false)===true)}><span>${label}</span></label>`).join('')}<button type="button" class="button small" data-action="retry-settings" ${settingsFailed?'':'hidden'}>Retry</button>${locked?`<button type="button" class="button small" data-action="discard-settings" ${!settingsSaving && settingsEdits.pending && (settingsFailed || settingsEdits.hasInvalid)?'':'hidden'}>Discard unsaved changes</button>`:''}</form></section>`;
 }
 function displayConnections(g: Game) {
   const displays=connectedDisplays(g.displays);
@@ -535,7 +554,7 @@ function answerTimer(g: Game) {
   const remaining = answerRemainingMs(g.state, g.settings, api.now());
   if (remaining === undefined) return '';
   const seconds = Math.ceil(remaining / 1000);
-  return `<div class="answer-timer ${seconds<=3?'urgent':''}" data-answer-timer role="timer"><span data-answer-label>${g.state.phase==='paused'?'Timer paused':seconds===0?'Time is up':'Time to answer'}</span><strong data-answer-seconds>${seconds}s</strong><progress aria-label="Answer time remaining" max="${answerDurationMs(g.settings)}" value="${remaining}"></progress></div>`;
+  return `<div class="answer-timer ${seconds<=3?'urgent':''}" data-answer-timer role="timer"><span data-answer-label>${g.state.phase==='paused'?'Timer paused':seconds===0?'Time is up':'Time to answer'}</span><strong data-answer-seconds>${seconds}s</strong><progress aria-label="Answer time remaining" max="${buzzAnswerDurationMs(g.state,g.settings)}" value="${remaining}"></progress></div>`;
 }
 function stage(g: Game, host = false) {
   const s = g.state, b = s.buzz;
@@ -546,18 +565,18 @@ function stage(g: Game, host = false) {
     const guidance = resolved ? (correct ? 'Read the next question, then open the buzzers.' : 'No competitors remain. Read the next question, then open the buzzers.')
       : final ? 'One competitor remains. Continue to their answer without a buzz.' : 'When ready, reopen the buzzers for eligible competitors.';
     const label = resolved ? 'Next question →' : final ? 'Continue to final competitor →' : 'Reopen buzzers';
-    return `<section class="stage stage-judged ${correct?'stage-correct':'stage-incorrect'}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(name)}</h1><p class="judgement-result">${correct?'✓ Correct answer':!host&&resolved?'✕ Question unanswered':'✕ Incorrect answer'}</p><p>${host?guidance:resolved?'Waiting for the next question':final?'Waiting for the final competitor':'Waiting for the host to reopen buzzers'}</p>${host?`<div class="decision">${btn(label,resolved?'next':'reopen','primary',busy||!connected)}</div>`:''}</section>`;
+    return `<section class="stage stage-judged ${correct?'stage-correct':'stage-incorrect'}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(name)}</h1><p class="judgement-result">${correct?'✓ Correct answer':!host&&resolved?'✕ Question unanswered':'✕ Incorrect answer'}</p><p>${host?guidance:resolved?'Waiting for the next question':final?'Waiting for the final competitor':'Waiting for the host to reopen buzzers'}</p>${host?`<div class="decision">${btn(label,resolved?'next':'reopen','primary',hostActionsBlocked())}</div>`:''}</section>`;
   }
   let headline = 'Buzzers open', detail = 'Waiting for a buzz', cls = 'stage-ready';
   if (s.phase === 'paused') { headline = 'Game paused'; detail = 'Waiting for the host'; cls = 'stage-paused'; }
   else if (b) { headline = names(g)[b.competitorId]?.name ?? 'Competitor'; detail = g.settings.mode === 'teams' ? `${g.players?.[b.playerId]?.name ?? 'Player'} buzzed in` : 'Buzzed in'; cls = 'stage-buzzed'; }
   else if (s.phase === 'final') { headline = names(g)[s.finalCompetitor!]?.name ?? 'Final competitor'; detail = 'Final competitor · no buzz needed'; cls = 'stage-buzzed'; }
-  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(headline)}</h1><p>${esc(detail)}</p>${answerTimer(g)}${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',busy || !connected)}${btn('✕ Incorrect','incorrect','danger',busy || !connected)}${b ? btn('Dismiss buzz','dismiss','secondary',busy || !connected) : ''}</div>` : ''}</section>`;
+  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(headline)}</h1><p>${esc(detail)}</p>${answerTimer(g)}${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',hostActionsBlocked())}${btn('✕ Incorrect','incorrect','danger',hostActionsBlocked())}${b ? btn('Dismiss buzz','dismiss','secondary',hostActionsBlocked()) : ''}</div>` : ''}</section>`;
 }
 function hostGame(g: Game) {
-  const off = busy || !connected;
+  const off = hostActionsBlocked();
   const judged = g.state.phase === 'judged';
-  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn('Scan display QR','scan-display','small',off)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${joiningOpen(g) ? invite(g) : ''}${displayConnections(g)}`;
+  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn(liveSettingsOpen?'Close settings':'Edit game settings','edit-game-settings','small',busy || (liveSettingsOpen && (settingsSaving || settingsEdits.pending)))}${btn('Scan display QR','scan-display','small',busy || !connected)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section>${liveSettingsOpen?settings(g):''}<div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${joiningOpen(g) ? invite(g) : ''}${displayConnections(g)}`;
 }
 function joinPlayer(g: Game) {
   const teams = Object.entries(g.teams ?? {});
@@ -746,7 +765,16 @@ app.addEventListener('click', async e => {
     if(await confirmDialog({title:'Leave display?',description:'Return this screen to the homepage. The quiz will continue.',confirmLabel:'Leave display'}) && stillHere())exitDisplay();
     return;
   }
-  if(action==='retry-settings'){if(isHostLobby())void flushSettings();return;}
+  if(action==='edit-game-settings' && canEditGameSettings() && !isHostLobby()){
+    if(busy || (liveSettingsOpen && (settingsSaving || settingsEdits.pending)))return;
+    liveSettingsOpen=!liveSettingsOpen;render();
+    if(liveSettingsOpen)app.querySelector('[data-form="settings"]')?.closest('section')?.scrollIntoView({block:'nearest'});
+    return;
+  }
+  if(action==='discard-settings' && canEditGameSettings() && !settingsSaving){
+    resetSettingsEdits();render();return;
+  }
+  if(action==='retry-settings'){if(canEditGameSettings())void flushSettings();return;}
   if(action==='scan-display'){
     const canPair=()=>role==='host' && !!game && game.owner===uid && game.state.phase!=='ended';
     if(!canPair() || busy || !connected)return;
@@ -814,11 +842,11 @@ app.addEventListener('click', async e => {
     return;
   }
   if(game && role==='host' && action){
-    if(action==='start' && !canStartGame(game))return;
+    if(hostActionsBlocked() || (action==='start' && !canStartGame(game)))return;
     const question=game.state.question, generation=game.state.generation;
     if(action==='end' && !await confirmDialog({title:'End game?',description:'The quiz will end and the final scores and statistics will be displayed.',confirmLabel:'End game',danger:true}))return;
     if(action==='restart' && !await confirmDialog({title:'Restart question?',description:'All attempts and scoring changes for the current question will be discarded.',confirmLabel:'Restart question',danger:true}))return;
-    if(!stillHere() || !game || game.owner!==uid)return;
+    if(!stillHere() || !game || game.owner!==uid || hostActionsBlocked())return;
     if(action==='restart' && (question!==game.state.question || generation!==game.state.generation)){
       error='The question has changed. Please select Restart question again.';render();return;
     }
@@ -856,7 +884,7 @@ api.monitorConnection(value=>{
   render();
   if (value) startRoomWatch();
   if (connected && !loading && role==='home') void refreshHistory();
-  if (connected && isHostLobby() && settingsEdits.pending) void flushSettings();
+  if (connected && canEditGameSettings() && settingsEdits.pending) void flushSettings();
 });
 setInterval(()=>{
   if (renderedConnection !== recovery.status(Date.now())) render();

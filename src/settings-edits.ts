@@ -45,6 +45,7 @@ export class SettingsEdits {
     if (this.hasInvalid) return 'Check the invalid game setting.';
     return undefined;
   }
+  discard(key: SettingKey) { this.edits.delete(key); }
   get pending(): boolean { return this.edits.size > 0; }
   batch(): Batch {
     const patch: Partial<Settings> = {}, entries = new Map<SettingKey, Edit>();

@@ -26,7 +26,7 @@
           ".validate": "newData.val() === 1"
         },
         "settings": {
-          ".write": "auth != null && root.child('games').child($game).child('owner').val() === auth.uid && root.child('games').child($game).child('expiresAt').val() > now && root.child('games').child($game).child('state/phase').val() === 'lobby'",
+          ".write": "auth != null && root.child('games').child($game).child('owner').val() === auth.uid && root.child('games').child($game).child('expiresAt').val() > now && (root.child('games').child($game).child('state/phase').val() === 'lobby' || ((root.child('games').child($game).child('state/phase').val() === 'open' || root.child('games').child($game).child('state/phase').val() === 'final' || root.child('games').child($game).child('state/phase').val() === 'judged' || root.child('games').child($game).child('state/phase').val() === 'paused') && newData.child('mode').val() === data.child('mode').val()))",
           ".validate": "newData.hasChildren(['mode','correctPoints','incorrectPoints','skipFinalBuzz','midGameJoin','sound'])",
           "mode": {
             ".validate": "newData.val() === 'teams' || newData.val() === 'individual'"
@@ -148,7 +148,7 @@
           ".write": "auth != null && root.child('games').child($game).child('owner').val() === auth.uid && root.child('games').child($game).child('expiresAt').val() > now",
           ".validate": "newData.hasChildren(['phase','question','completed','generation']) && newData.child('phase').isString() && newData.child('question').isNumber() && newData.child('completed').isNumber() && newData.child('generation').isNumber()",
           "buzz": {
-            ".write": "auth != null && root.child('games').child($game).child('expiresAt').val() > now && root.child('games').child($game).child('players').child(auth.uid).exists() && !data.exists() && newData.exists() && root.child('games').child($game).child('state/phase').val() === 'open' && newData.child('playerId').val() === auth.uid && newData.child('generation').val() === root.child('games').child($game).child('state').child('generation').val() && ((root.child('games').child($game).child('settings').child('mode').val() === 'individual' && newData.child('competitorId').val() === auth.uid) || (root.child('games').child($game).child('settings').child('mode').val() === 'teams' && newData.child('competitorId').val() === root.child('games').child($game).child('players').child(auth.uid).child('teamId').val())) && root.child('games').child($game).child('state').child('competitors').child(newData.child('competitorId').val()).exists() && !root.child('games').child($game).child('state').child('excluded').child(newData.child('competitorId').val()).exists() && ((root.child('games').child($game).child('settings').child('answerTimeSeconds').val() > 0 && newData.child('answerStartedAt').val() === now) || ((!root.child('games').child($game).child('settings').child('answerTimeSeconds').exists() || root.child('games').child($game).child('settings').child('answerTimeSeconds').val() === 0) && !newData.child('answerStartedAt').exists()))",
+            ".write": "auth != null && root.child('games').child($game).child('expiresAt').val() > now && root.child('games').child($game).child('players').child(auth.uid).exists() && !data.exists() && newData.exists() && root.child('games').child($game).child('state/phase').val() === 'open' && newData.child('playerId').val() === auth.uid && newData.child('generation').val() === root.child('games').child($game).child('state').child('generation').val() && ((root.child('games').child($game).child('settings').child('mode').val() === 'individual' && newData.child('competitorId').val() === auth.uid) || (root.child('games').child($game).child('settings').child('mode').val() === 'teams' && newData.child('competitorId').val() === root.child('games').child($game).child('players').child(auth.uid).child('teamId').val())) && root.child('games').child($game).child('state').child('competitors').child(newData.child('competitorId').val()).exists() && !root.child('games').child($game).child('state').child('excluded').child(newData.child('competitorId').val()).exists() && ((root.child('games').child($game).child('settings').child('answerTimeSeconds').val() > 0 && newData.child('answerStartedAt').val() === now && newData.child('answerDurationMs').val() === root.child('games').child($game).child('settings').child('answerTimeSeconds').val() * 1000) || ((!root.child('games').child($game).child('settings').child('answerTimeSeconds').exists() || root.child('games').child($game).child('settings').child('answerTimeSeconds').val() === 0) && !newData.child('answerStartedAt').exists() && !newData.child('answerDurationMs').exists()))",
             ".validate": "newData.hasChildren(['playerId','competitorId','generation'])",
             "playerId": {
               ".validate": "newData.isString()"
@@ -158,6 +158,9 @@
             },
             "generation": {
               ".validate": "newData.isNumber()"
+            },
+            "answerDurationMs": {
+              ".validate": "newData.isNumber() && newData.val() >= 3000 && newData.val() <= 15000 && newData.val() % 1000 === 0"
             },
             "answerStartedAt": {
               ".validate": "newData.isNumber() && newData.val() >= 0"
