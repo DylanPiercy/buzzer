@@ -94,7 +94,7 @@ To keep using the local emulators after configuring production, leave the develo
 ### Behaviour and design decisions
 
 - The first valid buzzer transaction accepted by Firebase wins; internet latency may affect very close presses. Each new window has a monotonically increasing generation, so delayed transactions cannot win in a later window.
-- Incorrect points are a configurable penalty (0 to -100); correct points range from 0 to 100. Scoring is entirely host-controlled.
+- Incorrect points are a configurable penalty (0 to -100); correct points range from 0 to 100. Scoring is entirely host-controlled. Eliminate on incorrect answer defaults to enabled (including existing games without the setting). If disabled, an incorrect answer still counts towards scores and statistics, but the same player or team can buzz again on the current question. The question continues until a correct answer or a host action advances it.
 - Dismiss Buzz records the accepted buzz for buzzing statistics, but does not count as an answer or change scores/eligibility. Restart Question discards all previous attempts in that question; Next Question retains earlier answers but does not award extra points. Undo restores the last host action unless a subsequent buzz has been accepted. Undo is single-level.
 - Team points from a final-competitor answer without a buzz belong to the team only (not attributed to an arbitrary individual). Individual contributions credit answers to the accepted buzzer.
 - Players joining mid-game in individual mode become eligible next question; players joining an existing eligible team may buzz for the team immediately. Settings and roster management are limited to the lobby.

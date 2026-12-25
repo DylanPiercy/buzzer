@@ -1,6 +1,6 @@
 export type Mode = 'teams' | 'individual';
 export type Phase = 'lobby' | 'open' | 'final' | 'paused' | 'ended';
-export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
+export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
 export interface Player { name: string; teamId?: string; joinedAt: number }
 export interface Team { name: string }
 export type Players = Record<string, Player>;
@@ -17,7 +17,7 @@ export interface StateCore {
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
 export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>> }
 export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
-export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, skipFinalBuzz: true, midGameJoin: false, sound: true };
+export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, skipFinalBuzz: true, midGameJoin: false, sound: true };
 export const initialState = (): GameState => ({ phase: 'lobby', question: 0, completed: 0, generation: 0 });
 export function competitorId(uid: string, player: Player, settings: Settings): string | undefined {
   return settings.mode === 'teams' ? player.teamId : uid;
@@ -85,7 +85,7 @@ export function transition(current: GameState, action: Action, game: Game): Game
     if (action === 'dismiss' && !state.buzz) throw new Error('There is no buzz to dismiss.');
     record(state, action === 'dismiss' ? 'dismissed' : action, game);
     if (action === 'correct') nextQuestion(state, game);
-    else if (action === 'dismiss') configureOpen(state, game.settings);
+    else if (action === 'dismiss' || game.settings.eliminateOnIncorrect === false) configureOpen(state, game.settings);
     else {
       const id = state.buzz?.competitorId ?? state.finalCompetitor!;
       state.excluded = { ...state.excluded, [id]: true };

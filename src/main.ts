@@ -116,7 +116,7 @@ function playerList(g: Game, editable: boolean) {
 }
 function settings(g: Game) {
   const s = g.settings;
-  return `<section class="panel"><h2>Game settings</h2><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(s.mode==='teams')}>Teams</option><option value="individual" ${selected(s.mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" value="${s.correctPoints}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" value="${s.incorrectPoints}" required></label></div>${([['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(s[key])}><span>${label}</span></label>`).join('')}<button class="button" ${disabled(busy || !connected)}>Save settings</button></form></section>`;
+  return `<section class="panel"><h2>Game settings</h2><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(s.mode==='teams')}>Teams</option><option value="individual" ${selected(s.mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" value="${s.correctPoints}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" value="${s.incorrectPoints}" required></label></div>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(key === 'eliminateOnIncorrect' ? s[key] !== false : s[key])}><span>${label}</span></label>`).join('')}<button class="button" ${disabled(busy || !connected)}>Save settings</button></form></section>`;
 }
 function hostLobby(g: Game) {
   const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
@@ -226,7 +226,7 @@ app.addEventListener('submit', e => {
   if(f.dataset.form==='player')void perform(()=>api.join(id,String(d.get('playerName')),String(d.get('playerTeam')??'')||undefined));
   if(f.dataset.form==='team')void perform(async()=>{await api.addTeam(id,String(d.get('teamName')));draftTeamName='';});
   if(f.dataset.form==='settings' && game){
-    const s: Settings={mode:d.get('mode')==='individual'?'individual':'teams',correctPoints:Number(d.get('correctPoints')),incorrectPoints:Number(d.get('incorrectPoints')),skipFinalBuzz:d.has('skipFinalBuzz'),midGameJoin:d.has('midGameJoin'),sound:d.has('sound')};
+    const s: Settings={mode:d.get('mode')==='individual'?'individual':'teams',correctPoints:Number(d.get('correctPoints')),incorrectPoints:Number(d.get('incorrectPoints')),eliminateOnIncorrect:d.has('eliminateOnIncorrect'),skipFinalBuzz:d.has('skipFinalBuzz'),midGameJoin:d.has('midGameJoin'),sound:d.has('sound')};
     void perform(()=>api.saveSettings(id,s),'Settings saved.');
   }
 });
