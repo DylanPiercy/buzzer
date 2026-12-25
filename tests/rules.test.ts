@@ -583,3 +583,60 @@ describe('mid-game player admission',()=>{
   await assertFails(join('late-ended','Late ended',red));
  });
 });
+
+
+describe('closing an unstarted lobby',()=>{
+ const codePath='codes/123456';
+ async function lobby(){
+  const g=game();g.settings.mode='individual';
+  await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(set(ref(db('host'),codePath),{gameId:id,owner:'host',expiresAt:g.expiresAt}));
+  await assertSucceeds(join('a','Alice'));await assertSucceeds(join('b','Bob'));
+  return (await get(ref(db('host'),path))).val() as Game;
+ }
+ const close=(uid:string)=>update(ref(db(uid)),{[path]:null,[codePath]:null});
+ it('atomically closes a lobby, frees its PIN and disconnects connected player and display listeners',async()=>{
+  await lobby();
+  const tv=db('tv'), player=db('a');
+  const displayId='a'.repeat(32), displayPath=path+'/displays/'+displayId;
+  await assertSucceeds(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+  await assertSucceeds(set(ref(tv,displayPath+'/online'),true));
+  await assertSucceeds(set(ref(player,path+'/presence/a/session'),true));
+  let playerReady=false,tvReady=false,playerGone=false,tvGone=false;
+  const stopPlayer=onValue(ref(player,path),s=>{if(s.exists())playerReady=true;else playerGone=true;},()=>{playerGone=true;});
+  const stopTv=onValue(ref(tv,path),s=>{if(s.exists())tvReady=true;else tvGone=true;},()=>{tvGone=true;});
+  try {
+   await vi.waitFor(()=>expect(playerReady&&tvReady).toBe(true),{timeout:7000,interval:50});
+   await assertFails(close('a'));
+   await assertFails(close('tv'));
+   await assertFails(remove(ref(db('host'),codePath)));
+   await assertSucceeds(close('host'));
+   await vi.waitFor(()=>expect(playerGone&&tvGone).toBe(true),{timeout:7000,interval:50});
+   expect((await get(ref(db('host'),codePath))).exists()).toBe(false);
+   await assertFails(get(ref(player,path)));
+   await assertFails(join('late','Late'));
+   await assertFails(set(ref(tv,displayPath),{owner:'tv',joinedAt:serverTimestamp()}));
+   // The PIN is immediately reusable by a new lobby.
+   const fresh={...game(),code:'123456',owner:'other'};
+   await assertSucceeds(set(ref(db('other'),'games/new-room'),fresh));
+   await assertSucceeds(set(ref(db('other'),codePath),{gameId:'new-room',owner:'other',expiresAt:fresh.expiresAt}));
+  } finally {stopPlayer();stopTv();}
+ });
+ it('protects a game that started before a stale close request and retains its PIN',async()=>{
+  const room=await lobby();
+  await assertSucceeds(set(ref(db('host'),path+'/state'),transition(room.state,'start',room)));
+  await assertFails(close('host'));
+  await assertFails(remove(ref(db('host'),path)));
+  expect((await get(ref(db('host'),codePath))).val().gameId).toBe(id);
+  expect((await get(ref(db('host'),path+'/state/phase'))).val()).toBe('open');
+ });
+ it('retains expiry cleanup for previously started rooms',async()=>{
+  const room=await lobby();
+  await env.withSecurityRulesDisabled(async ctx=>{
+   const d=ctx.database();
+   await update(ref(d),{[path+'/state']:transition(room.state,'start',room),[path+'/expiresAt']:Date.now()-1,[codePath+'/expiresAt']:Date.now()-1});
+  });
+  await assertSucceeds(close('host'));
+  expect((await get(ref(db('host'),codePath))).exists()).toBe(false);
+ });
+});

@@ -55,6 +55,8 @@ let settingsEdits = new SettingsEdits(), settingsSaving = false, settingsFailed 
 let settingsTimer: ReturnType<typeof setTimeout> | undefined;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
 let routeEpoch = 0;
+let closingLobbyEpoch: number | undefined;
+let lobbyExitPending = false;
 let displayConnection: ReturnType<typeof api.trackDisplay> | undefined;
 let effectsBaseline: GameState | undefined;
 const countdownCues = new CountdownCues();
@@ -208,6 +210,53 @@ function setPresence() {
 function isHostLobby(): boolean {
   return role==='host' && !!game && game.owner===uid && game.state.phase==='lobby';
 }
+async function leaveLobby(destination = '/', replace = false) {
+  if (!isHostLobby() || lobbyExitPending || busy) return;
+  if (!connected) {
+    error='Reconnect before closing the lobby so all players and displays can be disconnected.';
+    render();return;
+  }
+  const epoch=routeEpoch, roomId=id, code=game!.code;
+  lobbyExitPending=true;
+  try {
+    const confirmed=await confirmDialog({title:'Close this game?',description:'This unstarted game will be deleted and everyone will return to the homepage. You can create a new game afterwards.',confirmLabel:'Close game',danger:true});
+    if (!confirmed || epoch!==routeEpoch) return;
+    if (!isHostLobby()) {error='The game has started. Use End game instead.';render();return;}
+    if (!connected || busy) {error='Wait until the connection and pending actions are ready before closing the game.';render();return;}
+    if(settingsTimer!==undefined)clearTimeout(settingsTimer);
+    settingsTimer=undefined;
+    closingLobbyEpoch=epoch;busy=true;error=notice='';render();
+    await api.closeLobby(roomId,code);
+    if(epoch!==routeEpoch)return;
+    if(replace)replaceRoute(destination);else go(destination);
+    if(role==='home'){notice='Game closed. All players and displays were disconnected.';render();}
+  } catch(e) {
+    if(epoch===routeEpoch){error=explain(e);render();}
+  } finally {
+    if(closingLobbyEpoch===epoch)closingLobbyEpoch=undefined;
+    lobbyExitPending=false;
+    if(epoch===routeEpoch) {
+      busy=false;
+      // A failed local delete can transiently cancel the watcher. Reattach to
+      // the current room before allowing more host controls.
+      if(roomToWatch && recovery.transportUp && !unwatch){
+        recovery.waitForRoom();connected=recovery.ready;startRoomWatch();
+      }
+      render();
+    }
+  }
+}
+
+function returnFromClosedLobby() {
+  if(role==='display' && document.fullscreenElement && document.exitFullscreen)
+    void document.exitFullscreen().catch(()=>{});
+  replaceRoute('/');
+  notice='This lobby is no longer available. Ask the host for a new game code.';
+  render();
+}
+function wasGuestInLobby(): boolean {
+  return !!game && game.state.phase==='lobby' && (role==='player' || role==='display');
+}
 function resetSettingsEdits(saveBeforeLeaving = false) {
   if(settingsTimer!==undefined)clearTimeout(settingsTimer);
   settingsTimer=undefined;
@@ -245,7 +294,7 @@ function syncSettingsUi() {
 }
 async function flushSettings() {
   if(settingsTimer!==undefined)clearTimeout(settingsTimer);settingsTimer=undefined;
-  if(settingsSaving || !connected || !isHostLobby()) {syncSettingsUi();return;}
+  if(settingsSaving || !connected || !isHostLobby() || closingLobbyEpoch===routeEpoch) {syncSettingsUi();return;}
   const edits=settingsEdits, batch=edits.batch(), roomId=id, epoch=routeEpoch;
   if(!batch.entries.size){syncSettingsUi();return;}
   settingsSaving=true;settingsFailed=false;syncSettingsUi();
@@ -284,6 +333,8 @@ function startRoomWatch() {
     watchEpoch === roomWatchEpoch && recovery.transportUp;
   const stop = api.watchGame(target.id, incoming => {
       if (!current()) return;
+      if (!incoming && closingLobbyEpoch===routeEpoch) return;
+      if (!incoming && wasGuestInLobby()) {returnFromClosedLobby();return;}
       const initial = !connected;
       game = incoming; loading = false;
       if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
@@ -312,6 +363,8 @@ function startRoomWatch() {
       }
     }, () => {
       if (!current()) return;
+      if(closingLobbyEpoch===routeEpoch){stopRoomWatch();return;}
+      if (wasGuestInLobby()) {returnFromClosedLobby();return;}
       roomToWatch = undefined; stopRoomWatch();
       recovery.roomUnavailable(); connected = recovery.ready;
       game = null; resetEffects(); loading = false;
@@ -320,7 +373,7 @@ function startRoomWatch() {
   if (current()) unwatch = stop; else stop();
 }
 async function loadRoute() {
-  resetSettingsEdits(true); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  resetSettingsEdits(closingLobbyEpoch!==routeEpoch); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
     : (path === 'display' && !gameId) || path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
@@ -432,7 +485,7 @@ function displayConnections(g: Game) {
 function hostLobby(g: Game) {
   const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
   const unassigned = g.settings.mode === 'teams' && Object.values(g.players ?? {}).some(p => !p.teamId || !g.teams?.[p.teamId]);
-  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',!canStartGame(g))}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display to show the pairing QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${displayConnections(g)}${settings(g)}</div></div>`;
+  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div><div class="toolbar">${btn('Close game','close-lobby','danger-outline',busy || !connected)}${btn('Start game →','start','primary',!canStartGame(g))}</div></div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display to show the pairing QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${displayConnections(g)}${settings(g)}</div></div>`;
 }
 function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
   return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr data-score-id="${esc(r.id)}"><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
@@ -610,6 +663,7 @@ app.addEventListener('click', async e => {
   enableAudio(); void wakeScreen();
   if(target.dataset.nav){
     e.preventDefault();
+    if(isHostLobby()){void leaveLobby(target.dataset.nav);return;}
     if(role==='display' && game && target.dataset.nav==='/'){
       const epoch=routeEpoch;
       if(await confirmDialog({title:'Leave display?',description:'Return this screen to the homepage. The quiz will continue.',confirmLabel:'Leave display'}) && epoch===routeEpoch)exitDisplay();
@@ -694,7 +748,15 @@ app.addEventListener('click', async e => {
   if(action==='sound'){notice='Sound enabled on this device.';render();return;}
   if(action==='fullscreen'){if(!document.documentElement.requestFullscreen){notice='Full screen is unavailable in this browser.';render();return;}void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{notice='Full screen is unavailable in this browser.';render();});return;}
   if(action==='new-pair' && role==='display-pair'){replaceRoute('/display');return;}
-  if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
+  if(action==='close-lobby'){void leaveLobby();return;}
+  if(action==='create'){
+    void perform(async()=>{
+      const result=await api.createOrResumeGame();
+      if(!stillHere())return;
+      go('/host/'+result.id);
+      if(result.resumed){notice='Resumed your existing lobby.';render();}
+    });return;
+  }
   if(action==='buzz' && role==='player' && game){
     const g=game, playerId=uid;
     void perform(async()=>{
@@ -719,7 +781,17 @@ window.addEventListener('storage', event => {
   if (event.key === api.hostedHistoryKey && role === 'home') render();
   if (event.key === themeKey && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue);
 });
-window.addEventListener('popstate',()=>void loadRoute());
+window.addEventListener('popstate',()=>{
+  if(isHostLobby()){
+    const destination=location.pathname+location.search+location.hash;
+    const hostPath='/host/'+id;
+    if(destination===hostPath)return;
+    // Browser Back has already changed the address. Restore the lobby while
+    // confirmation is open, then move to the original destination on success.
+    history.pushState(null,'',hostPath);
+    void leaveLobby(destination,true);
+  }else void loadRoute();
+});
 api.monitorConnection(value=>{
   if (!value) {
     resetEffects();

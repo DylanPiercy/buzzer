@@ -1,6 +1,6 @@
 import { randomId } from './id';
 import type { DisplayConnection } from './display-presence';
-import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type HostedGame } from './history';
+import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, lobbyCandidates, forgetGame, type HostedGame } from './history';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, serverTimestamp, type Unsubscribe } from 'firebase/database';
@@ -79,6 +79,39 @@ async function cleanExpired(uid: string) {
     } catch { /* retain for a later cleanup attempt */ }
   }
   if (removed.size) store(saved().filter(r => r.owner !== uid || !removed.has(r.id)));
+}
+// Explicit host navigation closes only an unstarted lobby. The server rules
+// re-check its phase at commit time, so a concurrently started game is safe.
+export async function closeLobby(id: string, code: string): Promise<void> {
+  const user = await identity();
+  const game = (await get(roomRef(id))).val() as Game | null;
+  if (!game || game.owner !== user.uid || game.state.phase !== 'lobby' || game.code !== code)
+    throw new Error('This lobby is no longer available to close.');
+  const mapping = (await get(codeRef(code))).val();
+  const changes: Record<string,null> = {['games/'+id]:null};
+  if (mapping?.gameId === id && mapping.owner === user.uid) changes['codes/'+code]=null;
+  // Deletion of the room and its PIN is atomic. A reclaimed PIN is never deleted.
+  await update(ref(db),changes);
+  store(forgetGame(saved(),id,user.uid));
+}
+
+export async function createOrResumeGame(): Promise<{id:string;resumed:boolean}> {
+  const user = await identity();
+  // Closing a browser/tab cannot reliably send a Firebase write. Returning to
+  // Create game recovers that lobby rather than marooning its players/displays.
+  for (const candidate of lobbyCandidates(saved(),user.uid,now())) {
+    try {
+      const game = (await get(roomRef(candidate.id))).val() as Game | null;
+      if (game?.owner === user.uid && game.expiresAt > now() && game.state.phase === 'lobby') {
+        return {id:candidate.id,resumed:true};
+      }
+    } catch (e) {
+      // A deleted room is unreadable; continue. Do not create another room when
+      // the network itself failed and we could not check the existing one.
+      if (!/permission.denied/i.test(String(e))) throw e;
+    }
+  }
+  return {id:await createGame(),resumed:false};
 }
 export async function createGame(): Promise<string> {
   const user = await identity();

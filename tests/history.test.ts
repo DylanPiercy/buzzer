@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaults, initialState, type Game } from '../src/game';
-import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type HostedGame } from '../src/history';
+import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, lobbyCandidates, forgetGame, type HostedGame } from '../src/history';
 
 const owner = 'host';
 const now = 100;
@@ -46,4 +46,17 @@ describe('recent games', () => {
     expect(hideGame(entries, 'foreign', owner)).toEqual(entries);
     expect(markParticipated(entries, 'foreign', owner)).toEqual(entries);
   });
+});
+
+
+describe('unstarted lobby recovery',()=>{
+ it('considers hidden, empty and participated rooms without including other owners or expired rooms',()=>{
+  const entries=[entry('used',{participated:true}),entry('hidden',{hidden:true}),entry('empty'),entry('expired',{expiresAt:now}),entry('foreign',{owner:'other'})];
+  expect(lobbyCandidates(entries,owner,now).map(r=>r.id)).toEqual(['empty','hidden','used']);
+ });
+ it('forgets only the successfully closed room',()=>{
+  const entries=[entry('closed',{participated:true}),entry('other',{participated:true}),entry('closed',{owner:'other'})];
+  expect(forgetGame(entries,'closed',owner)).toEqual(entries.slice(1));
+  expect(recentGames(forgetGame(entries,'closed',owner),owner,now).map(r=>r.id)).toEqual(['other']);
+ });
 });

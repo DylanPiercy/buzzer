@@ -30,3 +30,12 @@ export function markParticipated(entries: HostedGame[], id: string, owner: strin
 export function hideGame(entries: HostedGame[], id: string, owner: string): HostedGame[] {
   return entries.map(r => r.id === id && r.owner === owner ? { ...r, hidden: true } : r);
 }
+
+// Include hidden and unused entries: a browser closed without leaving may still own a lobby.
+export function lobbyCandidates(entries: HostedGame[], owner: string, now: number): HostedGame[] {
+  return entries.filter(r => r.owner === owner && r.expiresAt > now).reverse();
+}
+
+export function forgetGame(entries: HostedGame[], id: string, owner: string): HostedGame[] {
+  return entries.filter(r => r.id !== id || r.owner !== owner);
+}
