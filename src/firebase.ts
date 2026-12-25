@@ -1,0 +1,136 @@
+import { randomId } from './id';
+import { initializeApp } from 'firebase/app';
+import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
+import { getDatabase, connectDatabaseEmulator, ref, get, set, remove, onValue, onDisconnect, runTransaction, type Unsubscribe } from 'firebase/database';
+import { defaults, initialState, transition, canBuzz, competitorId, type Game, type GameState, type Action, type Settings, type Buzz } from './game';
+
+const env = import.meta.env;
+const emulated = env.VITE_USE_EMULATORS !== 'false';
+const config = emulated ? {
+  apiKey: 'demo-buzzer-key', authDomain: 'demo-buzzer.firebaseapp.com',
+  projectId: 'demo-buzzer', databaseURL: 'https://demo-buzzer-default-rtdb.firebaseio.com', appId: 'demo-buzzer'
+} : {
+  apiKey: env.VITE_FIREBASE_API_KEY, authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: env.VITE_FIREBASE_PROJECT_ID, databaseURL: env.VITE_FIREBASE_DATABASE_URL, appId: env.VITE_FIREBASE_APP_ID
+};
+if (!emulated && Object.values(config).some(v => !v)) throw new Error('Firebase production configuration is incomplete. See README.md.');
+const app = initializeApp(config);
+const auth = getAuth(app);
+const db = getDatabase(app);
+if (emulated) {
+  const host = env.VITE_EMULATOR_HOST || window.location.hostname;
+  connectAuthEmulator(auth, `http://${host}:9099`, { disableWarnings: true });
+  connectDatabaseEmulator(db, host, 9000);
+}
+let userPromise: Promise<User> | undefined;
+export const identity = (): Promise<User> => userPromise ??= new Promise((resolve, reject) => {
+  let unsubscribe: Unsubscribe = () => {};
+  unsubscribe = onAuthStateChanged(auth, async user => {
+    unsubscribe();
+    try { resolve(user ?? (await signInAnonymously(auth)).user); } catch (e) { userPromise = undefined; reject(e); }
+  }, reject);
+});
+const roomRef = (id: string, path = '') => ref(db, `games/${id}${path ? '/' + path : ''}`);
+const codeRef = (code: string) => ref(db, `codes/${code}`);
+export const monitorConnection = (cb: (connected: boolean) => void) => onValue(ref(db, '.info/connected'), s => cb(s.val() === true));
+let timeOffset = 0;
+onValue(ref(db, '.info/serverTimeOffset'), s => { timeOffset = Number(s.val()) || 0; });
+export const now = () => Date.now() + timeOffset;
+
+type Saved = { id: string; code: string; expiresAt: number; owner: string };
+function saved(): Saved[] { try { return JSON.parse(localStorage.getItem('buzzer-hosted') ?? '[]'); } catch { return []; } }
+function store(entries: Saved[]) { try { localStorage.setItem('buzzer-hosted', JSON.stringify(entries)); } catch { /* storage unavailable */ } }
+export function hostedRooms(uid: string): Saved[] { return saved().filter(r => r.owner === uid && r.expiresAt > now()); }
+async function cleanExpired(uid: string) {
+  const entries = saved();
+  const retained = [];
+  for (const r of entries) {
+    if (r.owner !== uid || r.expiresAt > now()) { retained.push(r); continue; }
+    try {
+      await remove(roomRef(r.id));
+      const existing = (await get(codeRef(r.code))).val();
+      if (existing?.gameId === r.id && existing.owner === uid) {
+        await runTransaction(codeRef(r.code), value => value?.gameId === r.id && value.owner === uid ? null : undefined, { applyLocally: false });
+      }
+    } catch { retained.push(r); }
+  }
+  store(retained);
+}
+export async function createGame(): Promise<string> {
+  const user = await identity();
+  await cleanExpired(user.uid);
+  for (let i = 0; i < 8; i++) {
+    const id = randomId();
+    const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+    const createdAt = now(), expiresAt = createdAt + 48 * 60 * 60 * 1000;
+    const game: Game = { owner: user.uid, code, createdAt, expiresAt, settings: { ...defaults }, state: initialState() };
+    await set(roomRef(id), game);
+    try {
+      const claim = await runTransaction(codeRef(code), value => !value || value.expiresAt <= now() ? { gameId: id, owner: user.uid, expiresAt } : undefined, { applyLocally: false });
+      if (claim.committed) { store([...saved(), { id, code, expiresAt, owner: user.uid }]); return id; }
+    } catch (e) { await remove(roomRef(id)); throw e; }
+    await remove(roomRef(id));
+  }
+  throw new Error('Could not reserve a join code. Try again.');
+}
+export async function findGame(code: string): Promise<string> {
+  await identity();
+  if (!/^\d{6}$/.test(code)) throw new Error('Enter a six-digit game code.');
+  const value = (await get(codeRef(code))).val();
+  if (!value || value.expiresAt <= now()) throw new Error('Game not found or expired.');
+  return value.gameId;
+}
+export function watchGame(id: string, cb: (game: Game | null) => void, fail: (error: Error) => void) {
+  return onValue(roomRef(id), s => cb(s.val()), fail);
+}
+export async function join(id: string, name: string, teamId?: string) {
+  const user = await identity();
+  name = name.trim();
+  if (!name || name.length > 32) throw new Error('Enter a name between 1 and 32 characters.');
+  await set(roomRef(id, `players/${user.uid}`), { name, joinedAt: now(), ...(teamId ? { teamId } : {}) });
+}
+export function presence(id: string, uid: string): () => void {
+  const connection = roomRef(id, `presence/${uid}/${randomId()}`);
+  let stopped = false;
+  const unsubscribe = monitorConnection(async online => {
+    if (!online || stopped) return;
+    try {
+      await onDisconnect(connection).remove();
+      if (!stopped) await set(connection, true);
+    } catch { /* membership may have been removed */ }
+  });
+  return () => { stopped = true; unsubscribe(); void remove(connection).catch(() => {}); };
+}
+export async function saveSettings(id: string, settings: Settings) { await set(roomRef(id, 'settings'), settings); }
+export async function addTeam(id: string, name: string, teamId = randomId()) {
+  name = name.trim(); if (!name || name.length > 32) throw new Error('Enter a team name between 1 and 32 characters.');
+  await set(roomRef(id, `teams/${teamId}`), { name });
+}
+export async function removeTeam(id: string, teamId: string) { await remove(roomRef(id, `teams/${teamId}`)); }
+export async function removePlayer(id: string, uid: string) { await remove(roomRef(id, `players/${uid}`)); }
+export async function movePlayer(id: string, uid: string, player: { name: string; joinedAt: number }, teamId: string) {
+  await set(roomRef(id, `players/${uid}`), { name: player.name, joinedAt: player.joinedAt, teamId });
+}
+export async function buzz(id: string, game: Game, uid: string): Promise<boolean> {
+  const player = game.players?.[uid];
+  if (!canBuzz(game.state, uid, player, game.settings)) return false;
+  const value: Buzz = { playerId: uid, competitorId: competitorId(uid, player!, game.settings)!, generation: game.state.generation };
+  try {
+    const result = await runTransaction(roomRef(id, 'state/buzz'), current => current == null ? value : undefined, { applyLocally: false });
+    return result.committed;
+  } catch (e) {
+    if (String(e).toLowerCase().includes('permission_denied') || String(e).toLowerCase().includes('permission denied')) return false;
+    throw e;
+  }
+}
+export async function hostAction(id: string, game: Game, action: Action) {
+  let failure: unknown;
+  const result = await runTransaction(roomRef(id, 'state'), (current: GameState | null) => {
+    if (!current) return undefined;
+    // A retry may only operate on the exact state the host saw.
+    if (current.generation !== game.state.generation || current.buzz?.playerId !== game.state.buzz?.playerId) return undefined;
+    try { return transition(current, action, game); } catch (e) { failure = e; return undefined; }
+  }, { applyLocally: false });
+  if (failure) throw failure;
+  if (!result.committed) throw new Error('The game changed. Review the current state and try again.');
+}
