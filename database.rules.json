@@ -140,6 +140,26 @@
         }
       }
     },
+    "displayPairs": {
+      "$token": {
+        ".read": "auth != null && data.child('owner').val() === auth.uid",
+        ".write": "auth != null && $token.matches(/^[a-f0-9]{32}$/) && ((!data.exists() && newData.exists() && newData.child('owner').val() === auth.uid && !newData.child('gameId').exists()) || (data.exists() && !newData.exists() && data.child('owner').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['owner','createdAt'])",
+        "owner": {
+          ".validate": "newData.isString() && newData.val() === auth.uid"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 5000"
+        },
+        "gameId": {
+          ".write": "auth != null && $token.matches(/^[a-f0-9]{32}$/) && root.child('displayPairs').child($token).exists() && !data.exists() && newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/) && root.child('displayPairs').child($token).child('createdAt').val() + 300000 > now && root.child('games').child(newData.val()).child('owner').val() === auth.uid && root.child('games').child(newData.val()).child('expiresAt').val() > now && root.child('games').child(newData.val()).child('state/phase').val() !== 'ended'",
+          ".validate": "newData.isString()"
+        },
+        "$other": {
+          ".validate": "false"
+        }
+      }
+    },
     "codes": {
       "$code": {
         ".read": "auth != null",

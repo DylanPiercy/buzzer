@@ -31,7 +31,7 @@ function applyTheme(next: Theme, persist = false) {
   if (persist) try { localStorage.setItem(themeKey, next); } catch { /* optional preference */ }
 }
 applyTheme(theme);
-let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' | 'stats' = 'home';
+let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' | 'stats' | 'display-entry' | 'display-pair' | 'pair' = 'home';
 let game: Game | null = null, connected = false, busy = false, error = '', notice = '', loading = true;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
 let routeEpoch = 0;
@@ -40,22 +40,52 @@ let draftName = '', draftTeam = '', draftCode = '', draftTeamName = '';
 let teamEditorOpen = false, draftTeamChange = '';
 let wake: WakeLockSentinel | undefined;
 let audioContext: AudioContext | undefined;
+let closePair: (() => Promise<void>) | undefined;
+let pairToken = '', pairExpiresAt = 0, pairExpired = false, pairGameId = '';
+let pairGames: Awaited<ReturnType<typeof api.pairableGames>> = [];
 const qrCache = new Map<string,string>();
 const qrPending = new Set<string>();
 function routeLink(kind: string, gameId: string) { return new URL(`/${kind}/${gameId}`, location.origin).href; }
 function joinLink(code: string) { return new URL(`/join?code=${code}`, location.origin).href; }
 function copyRow(url: string, label: string) { return `<div class="copy-row"><span class="url">${esc(url)}</span><button type="button" class="button small" data-copy="${esc(url)}">${label}</button></div>`; }
 function qr(code: string) {
-  const url = joinLink(code);
+  return qrImage(joinLink(code), 'Scan to join game ' + code);
+}
+function qrImage(url: string, alt: string) {
   if (!qrCache.has(url) && !qrPending.has(url)) {
     qrPending.add(url);
-    void QRCode.toDataURL(url, { width: 260, margin: 2, color: { dark: '#101b28', light: '#ffffff' } }).then(data => {
+    void QRCode.toDataURL(url, { width: 420, margin: 4, color: { dark: '#101b28', light: '#ffffff' } }).then(data => {
       qrCache.set(url, data); qrPending.delete(url); render();
     }).catch(() => { qrPending.delete(url); });
   }
-  return qrCache.has(url) ? `<img class="qr" src="${qrCache.get(url)}" alt="Scan to join game ${esc(code)}">` : '<div class="qr placeholder">QR</div>';
+  return qrCache.has(url) ? `<img class="qr" src="${qrCache.get(url)}" alt="${esc(alt)}">` : '<div class="qr placeholder">QR</div>';
 }
 function go(path: string) { history.pushState(null, '', path); void loadRoute(); }
+function replaceRoute(path: string) { history.replaceState(null, '', path); void loadRoute(); }
+function disposePair() {
+  const close = closePair; closePair = undefined;
+  if (close) void close();
+}
+async function openPairTicket(epoch: number) {
+  const ticket = await api.createDisplayPair();
+  if (epoch !== routeEpoch) { void ticket.close(); return; }
+  closePair = ticket.close; pairToken = ticket.token;
+  unwatch = api.watchDisplayPair(ticket.token, incoming => {
+    if (epoch !== routeEpoch) return;
+    loading = false;
+    if (!incoming || incoming.createdAt + api.pairLifetimeMs <= api.now()) {
+      pairExpired = true; unwatch?.(); disposePair(); render(); return;
+    }
+    if (incoming.gameId) { replaceRoute('/display/' + incoming.gameId); return; }
+    pairExpiresAt = incoming.createdAt + api.pairLifetimeMs;
+    render();
+  }, () => {
+    if (epoch !== routeEpoch) return;
+    loading = false; pairExpired = true; disposePair();
+    error = 'The display pairing is unavailable. Generate a new QR code.';
+    render();
+  });
+}
 function playBuzz() {
   if (!audioContext || audioContext.state !== 'running') return;
   const ctx = audioContext, t = ctx.currentTime;
@@ -132,9 +162,11 @@ function setPresence() {
   if (key) unpresence = api.presence(id, uid);
 }
 async function loadRoute() {
-  const epoch = ++routeEpoch; unwatch?.(); unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
+  const epoch = ++routeEpoch; unwatch?.(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
-  role = path === 'join' ? 'join' : ['host','player','display','stats'].includes(path) ? path as typeof role : 'home';
+  role = path === 'join' ? 'join' : path === 'display' && !gameId ? 'display-entry'
+    : path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
+    : ['host','player','display','stats'].includes(path) ? path as typeof role : 'home';
   id = gameId; draftCode = new URLSearchParams(location.search).get('code') ?? '';
   void wakeScreen();
   render();
@@ -142,7 +174,15 @@ async function loadRoute() {
     uid = (await api.identity()).uid;
     if (epoch !== routeEpoch) return;
     if (role === 'join' && /^\d{6}$/.test(draftCode)) { const found = await api.findGame(draftCode); if (epoch === routeEpoch) go('/player/' + found); return; }
-    if (role === 'home' || role === 'join') {
+    if (role === 'display-pair') { await openPairTicket(epoch); return; }
+    if (role === 'pair') {
+      if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('Invalid display pairing link.');
+      const games = await api.pairableGames();
+      if (epoch !== routeEpoch) return;
+      pairGames = games; pairGameId = games[0]?.id ?? '';
+      loading = false; render(); return;
+    }
+    if (role === 'home' || role === 'join' || role === 'display-entry') {
       loading = false; render();
       if (role === 'home') void refreshHistory();
       return;
@@ -184,10 +224,22 @@ async function refreshHistory() {
 }
 function home() {
   const sessions = api.hostedRooms(uid);
-  return `<section class="hero"><h1>Ready to <em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<div class="session"><span>Game ${esc(r.code)}</span><div class="session-actions"><a class="button small" href="/stats/${esc(r.id)}" data-nav="/stats/${esc(r.id)}">View stats</a><button type="button" class="button small danger-outline" data-action="delete-history" data-room="${esc(r.id)}" aria-label="Delete game ${esc(r.code)} from recent games">Delete</button></div></div>`).join('')}</section>` : ''}`;
+  return `<section class="hero"><h1>Ready to <em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section><section class="panel home-card display-home"><h2>Open a display</h2><p>Show the live game on a TV or projector without joining as a player.</p><a class="button" href="/display" data-nav="/display">Open display →</a></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<div class="session"><span>Game ${esc(r.code)}</span><div class="session-actions"><a class="button small" href="/stats/${esc(r.id)}" data-nav="/stats/${esc(r.id)}">View stats</a><button type="button" class="button small danger-outline" data-action="delete-history" data-room="${esc(r.id)}" aria-label="Delete game ${esc(r.code)} from recent games">Delete</button></div></div>`).join('')}</section>` : ''}`;
 }
 function joinPanel() {
   return `<section class="panel narrow"><h1>Join a game</h1><form data-form="join-code"><label for="code">Game code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="${esc(draftCode)}" required><button class="button primary" ${disabled(busy || !connected)}>Find game</button></form></section>`;
+}
+function displayEntry() {
+  return `<section class="panel narrow"><h1>Open a display</h1><form data-form="display-code"><label for="code">Game code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Open display</button></form><div class="pair-option"><p>Prefer to use your phone?</p><a class="button" data-nav="/pair-display" href="/pair-display">Pair with QR code</a></div></section>`;
+}
+function displayPair() {
+  if (pairExpired || !pairToken) return `<section class="panel narrow"><h1>Pair your display</h1><p>This pairing code is no longer available.</p>${btn('Generate new QR code','new-pair','primary',!connected)} <a class="button" data-nav="/display" href="/display">Back</a></section>`;
+  return `<section class="panel pair-screen"><h1>Pair your display</h1><p>On the phone or device hosting the game, scan this QR code using the same browser that created the game.</p><div class="pair-qr">${qrImage(routeLink('pair',pairToken),'Scan to pair this display')}</div><p role="status">${connected ? 'Waiting for the host to connect…' : 'Waiting for connection…'}</p><p class="muted">The QR code is valid for five minutes and can only be used once.</p><a class="button" data-nav="/display" href="/display">Cancel</a></section>`;
+}
+function confirmPair() {
+  if (error && !/^[a-f0-9]{32}$/.test(id)) return '<section class="panel narrow"><h1>Invalid pairing link</h1><a class="button" data-nav="/" href="/">Back to home</a></section>';
+  if (!pairGames.length) return '<section class="panel narrow"><h1>Host required</h1><p>Only the host of an active game can pair this display. Open this QR link in the same browser that created the game.</p><a class="button" data-nav="/" href="/">Back to home</a></section>';
+  return `<section class="panel narrow"><h1>Connect a display</h1><p>Choose your game to show on the TV.</p><form data-form="pair-game"><label>Game<select name="pairGame">${pairGames.map(g => `<option value="${esc(g.id)}" ${selected(g.id === pairGameId)}>Game ${esc(g.code)}</option>`).join('')}</select></label><button class="button primary" ${disabled(busy || !connected)}>Connect display</button><a class="button" data-nav="/" href="/">Cancel</a></form></section>`;
 }
 function invite(g: Game, display = false) {
   return `<section class="panel invite"><div><h2>Join the quiz</h2><div class="join-code">${esc(g.code)}</div><p>Enter this code or scan the QR code.</p>${!display ? copyRow(joinLink(g.code), 'Copy link') : ''}</div>${qr(g.code)}</section>`;
@@ -205,7 +257,7 @@ function settings(g: Game) {
 function hostLobby(g: Game) {
   const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
   const unassigned = g.settings.mode === 'teams' && Object.values(g.players ?? {}).some(p => !p.teamId || !g.teams?.[p.teamId]);
-  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',busy || !connected || count<2 || unassigned)}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack">${settings(g)}<section class="panel"><h2>Big screen</h2><p>Open this read-only view on a TV or projector.</p>${copyRow(routeLink('display',id),'Copy URL')}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></section></div></div>`;
+  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',busy || !connected || count<2 || unassigned)}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack">${settings(g)}<section class="panel"><h2>Big screen</h2><p>Open this read-only view on a TV or projector. On the TV, open Buzzer and choose Open a display to enter the game code or pair by QR.</p>${copyRow(routeLink('display',id),'Copy URL')}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></section></div></div>`;
 }
 function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
   return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
@@ -316,6 +368,9 @@ function render() {
   if (loading) content='<div class="loading" role="status">Connecting to Buzzer…</div>';
   else if (role==='home') content=home();
   else if (role==='join') content=joinPanel();
+  else if (role==='display-entry') content=displayEntry();
+  else if (role==='display-pair') content=displayPair();
+  else if (role==='pair') content=confirmPair();
   else if (!game) content='<section class="panel narrow"><h1>Game unavailable</h1><a href="/" data-nav="/" class="button">Back to home</a></section>';
   else if (role==='host') content=game.state.phase==='lobby'?hostLobby(game):game.state.phase==='ended'?results(game,true):hostGame(game);
   else if (role==='stats') content=results(game,false);
@@ -342,6 +397,7 @@ app.addEventListener('input', e => {
 });
 app.addEventListener('change', e => {
   const el=e.target as HTMLSelectElement; if(el.name==='playerTeam')draftTeam=el.value;
+  if(el.name==='pairGame')pairGameId=el.value;
   if(el.name==='newTeam'){draftTeamChange=el.value;render();return;}
   if(el.dataset.move && game){const p=game.players?.[el.dataset.move];if(p)void perform(()=>api.movePlayer(id,el.dataset.move!,p,el.value));}
 });
@@ -349,6 +405,14 @@ app.addEventListener('submit', e => {
   e.preventDefault(); enableAudio();
   const f=e.target as HTMLFormElement, d=new FormData(f);
   if(f.dataset.form==='join-code')void perform(async()=>go('/player/'+await api.findGame(String(d.get('code')))));
+  if(f.dataset.form==='display-code')void perform(async()=>go('/display/'+await api.findGame(String(d.get('code')))));
+  if(f.dataset.form==='pair-game' && role==='pair'){
+    const gameId=String(d.get('pairGame')), token=id, epoch=routeEpoch;
+    if(pairGames.some(g=>g.id===gameId)) void perform(async()=>{
+      await api.connectDisplay(token,gameId);
+      if(epoch===routeEpoch)replaceRoute('/host/'+gameId);
+    });
+  }
   if(f.dataset.form==='player')void perform(()=>api.join(id,String(d.get('playerName')),String(d.get('playerTeam')??'')||undefined));
   if(f.dataset.form==='team')void perform(async()=>{await api.addTeam(id,String(d.get('teamName')));draftTeamName='';});
   if(f.dataset.form==='change-team' && role==='player' && game?.state.phase==='lobby' && game.settings.mode==='teams' && game.players?.[uid]){
@@ -398,6 +462,7 @@ app.addEventListener('click', e => {
   if(action==='clear'){error=notice='';render();return;}
   if(action==='sound'){notice='Sound enabled on this device.';render();return;}
   if(action==='fullscreen'){if(!document.documentElement.requestFullscreen){notice='Full screen is unavailable in this browser.';render();return;}void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{notice='Full screen is unavailable in this browser.';render();});return;}
+  if(action==='new-pair' && role==='display-pair'){replaceRoute('/pair-display');return;}
   if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
   if(action==='buzz' && game){const g=game;void perform(async()=>{await api.buzz(id,g,uid);});return;}
   if(game && role==='host' && action){const g=game;if(action==='end'&&!confirm('End the game and show final results?'))return;if(action==='restart'&&!confirm('Discard all attempts for this question?'))return;void perform(()=>api.hostAction(id,g,action as Action));}
@@ -462,5 +527,10 @@ function tickAnswerTimer() {
   if (g.settings.sound) playCountdownCue(remaining);
 }
 setInterval(tickAnswerTimer, 100);
+setInterval(()=>{
+  if(role==='display-pair' && !pairExpired && pairExpiresAt && api.now()>=pairExpiresAt){
+    pairExpired=true;unwatch?.();disposePair();render();
+  }
+},1000);
 setInterval(()=>{if(game && game.expiresAt<=api.now()){game=null;error='This game has expired.';unwatch?.();setPresence();render();}},1000);
 void loadRoute();

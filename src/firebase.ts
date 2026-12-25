@@ -103,6 +103,50 @@ export async function findGame(code: string): Promise<string> {
   if (!value || value.expiresAt <= now()) throw new Error('Game not found or expired.');
   return value.gameId;
 }
+// Pairing tickets are random, single-use and valid for five minutes.
+export const pairLifetimeMs = 5 * 60 * 1000;
+export interface DisplayPair { owner: string; createdAt: number; gameId?: string }
+const pairRef = (token: string, path = '') => ref(db, `displayPairs/${token}${path ? '/' + path : ''}`);
+export async function createDisplayPair() {
+  const user = await identity(), token = randomId(), ticket = pairRef(token);
+  await set(ticket, { owner: user.uid, createdAt: serverTimestamp() });
+  const disconnect = onDisconnect(ticket);
+  const close = async () => {
+    await remove(ticket).catch(() => {});
+    await disconnect.cancel().catch(() => {});
+  };
+  try { await disconnect.remove(); }
+  catch (e) { await close(); throw e; }
+  return { token, close };
+}
+export function watchDisplayPair(token: string, cb: (pair: DisplayPair | null) => void, fail: (error: Error) => void) {
+  return onValue(pairRef(token), snapshot => cb(snapshot.val()), fail);
+}
+export async function pairableGames(): Promise<HostedGame[]> {
+  const user = await identity();
+  // Include empty lobbies, even though they are intentionally hidden from recent games.
+  const entries = saved().filter(r => r.owner === user.uid && r.expiresAt > now());
+  const available = await Promise.all(entries.map(async r => {
+    try {
+      const g = (await get(roomRef(r.id))).val() as Game | null;
+      return g?.owner === user.uid && g.expiresAt > now() && g.state.phase !== 'ended' ? r : undefined;
+    } catch { return undefined; }
+  }));
+  return available.filter((r): r is HostedGame => !!r).reverse();
+}
+export async function connectDisplay(token: string, gameId: string) {
+  if (!/^[a-f0-9]{32}$/.test(token)) throw new Error('Invalid display pairing link.');
+  const user = await identity();
+  const g = (await get(roomRef(gameId))).val() as Game | null;
+  if (!g || g.owner !== user.uid || g.expiresAt <= now() || g.state.phase === 'ended') {
+    throw new Error('Only the host of an active game can pair a display.');
+  }
+  try { await set(pairRef(token, 'gameId'), gameId); }
+  catch (e) {
+    if (/permission.denied/i.test(String(e))) throw new Error('This pairing code has expired or has already been used. Generate a new QR code on the TV.');
+    throw e;
+  }
+}
 export function watchGame(id: string, cb: (game: Game | null) => void, fail: (error: Error) => void) {
   return onValue(roomRef(id), s => cb(s.val()), fail);
 }

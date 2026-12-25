@@ -34,14 +34,23 @@ Full-screen, clipboard and wake lock support varies by browser and may require H
 
 | Route | View |
 |---|---|
-| `/` | Create or join a game |
+| `/` | Create, join or open a display |
 | `/join?code=123456` | Join by numerical code |
 | `/host/<game-id>` | Host lobby, game and results |
 | `/stats/<game-id>` | Host’s read-only game statistics |
 | `/player/<game-id>` | Player joining, lobby, buzzer and results |
+| `/display` | Open a display by game code or pair with a QR code |
+| `/pair-display` | Generate a temporary TV pairing QR code |
+| `/pair/<token>` | Host-only display pairing confirmation |
 | `/display/<game-id>` | Read-only lobby, game and results |
 
 Use an actual game ID created by the app; the example code and IDs are placeholders. No cloud configuration is needed for these routes locally. Regular tabs within the same browser profile share one anonymous Firebase identity; use separate browser profiles or devices for distinct players.
+
+### Pair a TV or projector
+
+Open Buzzer on the TV, select **Open a display**, then **Pair with QR code**. On the device and in the browser that originally created the game, scan the QR code, select the active game and press **Connect display**. The TV automatically navigates to the read-only display; the host returns to their game. Only the authenticated owner of an active game can confirm pairing. The QR token is randomly generated, single-use, and expires after five minutes. The TV can also open the display using the six-digit game code.
+
+Pairing needs no native TV app or casting service; the TV browser must support the website and Firebase.
 
 ## Automated checks
 
@@ -100,7 +109,7 @@ To keep using the local emulators after configuring production, leave the develo
 - Players joining mid-game in individual mode become eligible next question; players joining an existing eligible team may buzz for the team immediately. Host settings and roster management are limited to the lobby. Leave game disconnects that browser tab and returns to the home page without deleting player membership, scores or attempts. Rejoining the same room on the same browser profile restores their existing player, even when mid-game joining is disabled. Disconnected competitors remain eligible and count towards the roster; the host can remove absent players in the lobby or advance a question during gameplay. A team is shown as offline only if none of its members are connected.
 - Recent games are stored in the host’s browser and appear only after another player joins or the game starts. View stats opens a read-only view of the current or final leaderboard; Delete removes the entry from history only, without affecting other devices or the game itself. Hidden and unused rooms are still tracked for expiry cleanup.
 - A game expires 48 hours after creation. Expired games are denied by read/write rules. Codes can be reclaimed when expired. The host's browser removes its expired games and obsolete code records upon creating a subsequent game; for rooms whose hosts never return, periodically remove expired entries under `games` and `codes` in Firebase Console. Spark has no scheduled Cloud Functions; there is intentionally no automatic server-side purge.
-- The invite code grants access to the opaque game URL. Anyone with that URL can read game state (after anonymous authentication), including the display, but only joined competitors can buzz and only the creator can judge. The interface intentionally does not show another player's active buzzer on competitor screens; this is presentation privacy, not cryptographic secrecy. Do not store private question/answer content in game data. The host is the trusted quiz administrator.
+- Display pairing tickets are stored under `displayPairs`. The requesting TV deletes its ticket after pairing, cancellation, expiry or disconnect; any abandoned records cannot be claimed after five minutes and may be removed manually. The invite code grants access to the opaque game URL. Anyone with that URL can read game state (after anonymous authentication), including the display, but only joined competitors can buzz and only the creator can judge. The interface intentionally does not show another player's active buzzer on competitor screens; this is presentation privacy, not cryptographic secrecy. Do not store private question/answer content in game data. The host is the trusted quiz administrator.
 - The display groups players into separate team cards in the lobby, lists members beneath each team in the live game, and keeps the team leaderboard team-only. Final results also include a separate individual-contributions table. The host and display play the arcade buzzer and optional countdown cues when sound is enabled; player devices remain silent. Light and dark themes are saved locally per browser.
 - Display is read-only in its UI; opening its URL does not confer permissions. A host using the same browser retains their normal host Firebase identity. The host link is not a transferable credential; losing browser auth storage loses host authority. Use a trustworthy browser and keep its data until the game is over.
 - The game is internet-dependent for production. Client-side connection checks disable controls offline; results and writes require Firebase acknowledgement. Screen wake lock and sound are best-effort. Local emulator data is not production data.

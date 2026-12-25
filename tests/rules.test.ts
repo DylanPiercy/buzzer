@@ -343,3 +343,64 @@ describe('Realtime Database security',()=>{
  });
  it('rejects pre-populated player records at game creation',async()=>{const g=game();await assertFails(set(ref(db('host'),path),{...g,players:{a:{name:'Fake',teamId:'red',joinedAt:Date.now()}}}));});
 });
+
+describe('Display pairing security', () => {
+ const token = 'a'.repeat(32), gameId = 'b'.repeat(32);
+ const ticket = 'displayPairs/' + token, gamePath = 'games/' + gameId;
+ const tv = () => ref(db('tv'), ticket);
+ const claim = (uid: string, id = gameId) => set(ref(db(uid), ticket + '/gameId'), id);
+ const create = () => set(tv(), {owner:'tv', createdAt:serverTimestamp()});
+ it('allows a TV to create and read only its own pairing ticket', async () => {
+  await assertSucceeds(create());
+  await assertSucceeds(get(tv()));
+  await assertFails(get(ref(db('host'),ticket)));
+  await assertFails(get(ref(db('tv'),'displayPairs')));
+  await assertFails(get(ref(env.unauthenticatedContext().database(),ticket)));
+  await assertFails(set(ref(db('viewer'),ticket),{owner:'viewer',createdAt:serverTimestamp()}));
+  await assertFails(remove(ref(db('viewer'),ticket)));
+  await assertSucceeds(remove(tv()));
+ });
+ it('lets only an authenticated active game host connect the display, once', async () => {
+  const g=game();g.settings.mode='individual';
+  await assertSucceeds(set(ref(db('host'),gamePath),g));
+  await assertSucceeds(join('player','Alice',undefined,gamePath));
+  await assertSucceeds(create());
+  await assertFails(claim('player'));
+  await assertFails(claim('viewer'));
+  await assertFails(claim('tv'));
+  await assertFails(set(ref(env.unauthenticatedContext().database(),ticket+'/gameId'),gameId));
+  await assertSucceeds(claim('host'));
+  expect((await get(tv())).val().gameId).toBe(gameId);
+  await assertFails(claim('host'));
+  await assertFails(set(ref(db('host'),ticket+'/createdAt'),serverTimestamp()));
+  await assertSucceeds(remove(tv()));
+ });
+ it('rejects expired, ended and nonexistent games and pairing tickets', async () => {
+  await assertSucceeds(create());
+  await assertFails(claim('host'));
+  const ended=game();ended.state.phase='ended';
+  await env.withSecurityRulesDisabled(async ctx=>{
+   await set(ref(ctx.database(),gamePath),ended);
+  });
+  await assertFails(claim('host'));
+  await env.withSecurityRulesDisabled(async ctx=>{
+   await set(ref(ctx.database(),gamePath),{...game(),expiresAt:Date.now()-1});
+  });
+  await assertFails(claim('host'));
+  await env.withSecurityRulesDisabled(async ctx=>{
+   await set(ref(ctx.database(),gamePath),game());
+   await set(ref(ctx.database(),ticket),{owner:'tv',createdAt:Date.now()-301000});
+  });
+  await assertFails(claim('host'));
+  await assertSucceeds(remove(tv()));
+  await assertFails(claim('host'));
+ });
+ it('rejects forged ownership, timestamps, malformed tickets and preassigned games', async () => {
+  await assertFails(set(tv(),{owner:'other',createdAt:serverTimestamp()}));
+  await assertFails(set(tv(),{owner:'tv',createdAt:Date.now()+1000000}));
+  await assertFails(set(tv(),{owner:'tv',createdAt:Date.now()-300000}));
+  await assertFails(set(tv(),{owner:'tv',createdAt:serverTimestamp(),gameId}));
+  await assertFails(set(tv(),{owner:'tv',createdAt:serverTimestamp(),extra:true}));
+  await assertFails(set(ref(db('tv'),'displayPairs/short'),{owner:'tv',createdAt:serverTimestamp()}));
+ });
+});
