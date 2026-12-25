@@ -82,7 +82,7 @@ To keep using the local emulators after configuring production, leave the develo
 - **src/game.ts** — pure game state machine, eligibility, scoring, reversible host actions and results.
 - **src/firebase.ts** — anonymous identity, game creation, join-code and player-name reservations, player name changes, realtime subscriptions, presence, transactions and persistence.
 - **src/main.ts** — routes and views for the host, player, display and results, plus QR codes and optional audio/wake lock.
-- **src/style.css** — responsive styles.
+- **src/style.css** — responsive styles, LifeLoom-inspired colour tokens, light/dark themes and tactile buzzer states.
 - **database.rules.json** — deny-by-default rules, scoped reads, host authority, unique player-name reservations and server-validated buzz writes.
 - **tests/** — game state and Firebase rule checks.
 

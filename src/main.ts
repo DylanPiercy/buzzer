@@ -9,7 +9,28 @@ const checked = (v: boolean) => v ? 'checked' : '';
 const selected = (v: boolean) => v ? 'selected' : '';
 const disabled = (v: boolean) => v ? 'disabled' : '';
 const btn = (label: string, action: string, style = '', off = false) => `<button type="button" data-action="${action}" class="button ${style}" ${disabled(off)}>${label}</button>`;
-const icon = '<span class="brand-icon" aria-hidden="true">ϟ</span>';
+type Theme = 'dark' | 'light';
+const themeKey = 'buzzer-theme';
+function initialTheme(): Theme {
+  try { return localStorage.getItem(themeKey) === 'light' ? 'light' : 'dark'; }
+  catch { return 'dark'; }
+}
+let theme: Theme = initialTheme();
+function applyTheme(next: Theme, persist = false) {
+  theme = next;
+  document.documentElement.dataset.theme = next;
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColor) themeColor.content = next === 'light' ? '#f7f8fb' : '#0b0d12';
+  const toggle = app.querySelector<HTMLButtonElement>('[data-action="theme"]');
+  if (toggle) {
+    const label = next === 'dark' ? 'Light' : 'Dark';
+    toggle.textContent = label;
+    toggle.setAttribute('aria-label', 'Switch to ' + label.toLowerCase() + ' mode');
+    toggle.title = 'Switch to ' + label.toLowerCase() + ' mode';
+  }
+  if (persist) try { localStorage.setItem(themeKey, next); } catch { /* optional preference */ }
+}
+applyTheme(theme);
 let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' = 'home';
 let game: Game | null = null, connected = false, busy = false, error = '', notice = '', loading = true;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
@@ -108,14 +129,14 @@ function explain(e: unknown): string {
   return s;
 }
 function header() {
-  return `<header class="topbar"><a class="brand" href="/" data-nav="/">${icon}<span>buzzer<span class="brand-dot">.</span></span></a><div class="header-right">${role !== 'home' && role !== 'join' ? `<span class="role-tag">${role}</span>` : ''}<span class="connection ${connected ? 'online' : ''}"><span></span>${connected ? 'Connected' : 'Offline'}</span></div></header>`;
+  return `<header class="topbar"><a class="brand" href="/" data-nav="/">Buzzer</a><div class="header-right">${role !== 'home' && role !== 'join' ? `<span class="role-tag">${role}</span>` : ''}<span class="connection ${connected ? 'online' : ''}"><span></span>${connected ? 'Connected' : 'Offline'}</span><button type="button" class="theme-toggle" data-action="theme" aria-label="Switch to ${theme === 'dark' ? 'light' : 'dark'} mode" title="Switch to ${theme === 'dark' ? 'light' : 'dark'} mode">${theme === 'dark' ? 'Light' : 'Dark'}</button></div></header>`;
 }
 function shell(content: string, css = '') {
   return `${header()}<main class="container ${css}">${error ? `<div class="alert error" role="alert">${esc(error)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${notice ? `<div class="alert notice" role="status">${esc(notice)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${content}</main>`;
 }
 function home() {
   const sessions = api.hostedRooms(uid);
-  return `<section class="hero"><div class="hero-mark">ϟ</div><h1>Ready to<br><em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><div class="card-icon">＋</div><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><div class="card-icon">→</div><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<a class="session" href="/host/${r.id}" data-nav="/host/${r.id}"><span>Game ${esc(r.code)}</span><span>Reopen →</span></a>`).join('')}</section>` : ''}`;
+  return `<section class="hero"><h1>Ready to <em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<a class="session" href="/host/${r.id}" data-nav="/host/${r.id}"><span>Game ${esc(r.code)}</span><span>Reopen →</span></a>`).join('')}</section>` : ''}`;
 }
 function joinPanel() {
   return `<section class="panel narrow"><h1>Join a game</h1><form data-form="join-code"><label for="code">Game code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="${esc(draftCode)}" required><button class="button primary" ${disabled(busy || !connected)}>Find game</button></form></section>`;
@@ -158,7 +179,7 @@ function stage(g: Game, host = false) {
   if (s.phase === 'paused') { headline = 'Game paused'; detail = 'Waiting for the host'; cls = 'stage-paused'; }
   else if (b) { headline = names(g)[b.competitorId]?.name ?? 'Competitor'; detail = g.settings.mode === 'teams' ? `${g.players?.[b.playerId]?.name ?? 'Player'} buzzed in` : 'Buzzed in'; cls = 'stage-buzzed'; }
   else if (s.phase === 'final') { headline = names(g)[s.finalCompetitor!]?.name ?? 'Final competitor'; detail = 'Final competitor · no buzz needed'; cls = 'stage-buzzed'; }
-  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span><div class="stage-symbol">ϟ</div><h1>${esc(headline)}</h1><p>${esc(detail)}</p>${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',busy || !connected)}${btn('✕ Incorrect','incorrect','danger',busy || !connected)}${b ? btn('Dismiss buzz','dismiss','secondary',busy || !connected) : ''}</div>` : ''}</section>`;
+  return `<section class="stage ${cls}"><span class="eyebrow">QUESTION ${s.question}</span><h1>${esc(headline)}</h1><p>${esc(detail)}</p>${host && s.phase!=='paused' && (b || s.phase==='final') ? `<div class="decision">${btn('✓ Correct','correct','success',busy || !connected)}${btn('✕ Incorrect','incorrect','danger',busy || !connected)}${b ? btn('Dismiss buzz','dismiss','secondary',busy || !connected) : ''}</div>` : ''}</section>`;
 }
 function hostGame(g: Game) {
   const off = busy || !connected;
@@ -187,7 +208,7 @@ function playerView(g: Game) {
   else if (ready) { label='BUZZ'; description='Tap when you know the answer.'; style='ready'; }
   else if (busy) { label='SENDING'; description='Waiting for confirmation…'; }
   else if (s.phase!=='lobby') { label='LOCKED'; description='Waiting for the current answer.'; }
-  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-bolt">ϟ</span><span>${label}</span></button><p class="player-status" role="status">${description}</p>${g.nameIndexVersion === 1 ? `<div class="toolbar">${btn('Change name','change-name','small',busy || !connected)}${btn('Leave game','leave-game','small')}</div>` : btn('Leave game','leave-game','small')}</section>`;
+  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-label">${label}</span></button><p class="player-status" role="status">${description}</p>${g.nameIndexVersion === 1 ? `<div class="toolbar">${btn('Change name','change-name','small',busy || !connected)}${btn('Leave game','leave-game','small')}</div>` : btn('Leave game','leave-game','small')}</section>`;
 }
 function displayView(g: Game) {
   if (g.state.phase==='ended') return results(g,false);
@@ -196,7 +217,7 @@ function displayView(g: Game) {
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
   const metrics = [['Most buzzes','buzzes'],['Most correct','correct'],['Most incorrect','incorrect']] as const;
-  return `<section class="results-hero"><span class="eyebrow">FINAL RESULTS · ${g.state.completed} QUESTIONS</span><div class="trophy">★</div><h1>${esc(winners.map(r=>r.name).join(' & ') || 'No winner')}</h1><p>${winners.length>1?'Joint winners': 'Winner'} · ${rows[0]?.points ?? 0} ${rows[0]?.points === 1 ? 'point' : 'points'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,'Final leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}<a class="button primary" href="/" data-nav="/">Back to home</a></div>`;
+  return `<section class="results-hero"><span class="eyebrow">FINAL RESULTS · ${g.state.completed} QUESTIONS</span><h1>${esc(winners.map(r=>r.name).join(' & ') || 'No winner')}</h1><p>${winners.length>1?'Joint winners': 'Winner'} · ${rows[0]?.points ?? 0} ${rows[0]?.points === 1 ? 'point' : 'points'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,'Final leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}<a class="button primary" href="/" data-nav="/">Back to home</a></div>`;
 }
 function render() {
   // Preserve unsaved form text and focus during incoming realtime updates.
@@ -250,7 +271,9 @@ app.addEventListener('submit', e => {
 });
 app.addEventListener('click', e => {
   const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team]');
-  if(!target)return; enableAudio(); void wakeScreen();
+  if(!target)return;
+  if(target.dataset.action==='theme'){applyTheme(theme === 'dark' ? 'light' : 'dark',true);return;}
+  enableAudio(); void wakeScreen();
   if(target.dataset.nav){e.preventDefault();go(target.dataset.nav);return;}
   if(target.dataset.copy){void (async()=>{try{await navigator.clipboard.writeText(target.dataset.copy!);notice='Link copied.';}catch{window.prompt('Copy this link:',target.dataset.copy);}render();})();return;}
   if(target.dataset.removePlayer){if(confirm('Remove this player?'))void perform(()=>api.removePlayer(id,target.dataset.removePlayer!));return;}
@@ -272,6 +295,9 @@ app.addEventListener('click', e => {
   if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
   if(action==='buzz' && game){const g=game;void perform(async()=>{await api.buzz(id,g,uid);});return;}
   if(game && role==='host' && action){const g=game;if(action==='end'&&!confirm('End the game and show final results?'))return;if(action==='restart'&&!confirm('Discard all attempts for this question?'))return;void perform(()=>api.hostAction(id,g,action as Action));}
+});
+window.addEventListener('storage', event => {
+  if (event.key === themeKey && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue);
 });
 window.addEventListener('popstate',()=>void loadRoute());
 api.monitorConnection(value=>{connected=value;render();});
