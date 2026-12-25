@@ -37,6 +37,7 @@ let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, pre
 let routeEpoch = 0;
 let previousBuzz = '';
 let draftName = '', draftTeam = '', draftCode = '', draftTeamName = '';
+let teamEditorOpen = false, draftTeamChange = '';
 let wake: WakeLockSentinel | undefined;
 let audioContext: AudioContext | undefined;
 const qrCache = new Map<string,string>();
@@ -96,7 +97,7 @@ function setPresence() {
   if (key) unpresence = api.presence(id, uid);
 }
 async function loadRoute() {
-  const epoch = ++routeEpoch; unwatch?.(); unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = '';
+  const epoch = ++routeEpoch; unwatch?.(); unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : ['host','player','display','stats'].includes(path) ? path as typeof role : 'home';
   id = gameId; draftCode = new URLSearchParams(location.search).get('code') ?? '';
@@ -117,6 +118,7 @@ async function loadRoute() {
       game = incoming; loading = false;
       if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
       else if ((role === 'host' || role === 'stats') && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
+      if (!game || game.state.phase !== 'lobby' || game.settings.mode !== 'teams' || !game.players?.[uid]) { teamEditorOpen = false; draftTeamChange = ''; }
       if (game && (role === 'host' || role === 'stats')) api.rememberParticipation(id, game, uid);
       if (game && game.state.buzz) {
         const key = game.state.buzz.playerId;
@@ -202,6 +204,14 @@ function joinPlayer(g: Game) {
   if (g.owner === uid) return '<section class="panel narrow"><h1>You are the host</h1><p>Use a different browser profile or device to join as a player.</p></section>';
   return `<section class="panel narrow"><span class="eyebrow">GAME ${esc(g.code)}</span><h1>Join the table.</h1><form data-form="player"><label>Your name<input name="playerName" maxlength="32" autocomplete="nickname" value="${esc(draftName)}" required></label>${g.settings.mode==='teams' ? `<label>Your team<select name="playerTeam" required><option value="">Choose a team</option>${teams.map(([tid,t]) => `<option value="${esc(tid)}" ${selected(draftTeam===tid)}>${esc(t.name)}</option>`).join('')}</select></label>` : ''}<button class="button primary" ${disabled(busy || !connected || (g.settings.mode==='teams' && !teams.length))}>Join game →</button></form>${g.settings.mode==='teams' && !teams.length ? '<p class="muted">Waiting for the host to create teams.</p>' : ''}</section>`;
 }
+function playerLobbyControls(g: Game) {
+  const p = g.players?.[uid];
+  const lobby = g.state.phase === 'lobby';
+  const teams = lobby && g.settings.mode === 'teams' ? Object.entries(g.teams ?? {}) : [];
+  const off = busy || !connected;
+  const canChangeTeam = teams.some(([tid]) => tid !== p?.teamId);
+  return `<div class="toolbar">${lobby && g.nameIndexVersion === 1 ? btn('Change name','change-name','small',off) : ''}${teams.length ? btn('Change team','change-team','small',off || !canChangeTeam) : ''}${btn('Leave game','leave-game','small')}</div>${teamEditorOpen && lobby && teams.length ? `<form data-form="change-team" class="panel team-editor"><label>Choose your team<select name="newTeam" required ${disabled(off)}><option value="">Choose a team</option>${teams.map(([tid,t])=>`<option value="${esc(tid)}" ${selected(tid===draftTeamChange)}>${esc(t.name)}</option>`).join('')}</select></label><div class="toolbar"><button class="button primary small" ${disabled(off || !teams.some(([tid])=>tid===draftTeamChange && tid!==p?.teamId))}>Save team</button>${btn('Cancel','cancel-team','small',busy)}</div></form>` : ''}`;
+}
 function playerView(g: Game) {
   const p = g.players?.[uid];
   if (!p) return joinPlayer(g);
@@ -219,7 +229,7 @@ function playerView(g: Game) {
   else if (ready) { label='BUZZ'; description='Tap when you know the answer.'; style='ready'; }
   else if (busy) { label='SENDING'; description='Waiting for confirmation…'; }
   else if (s.phase!=='lobby') { label='LOCKED'; description='Waiting for the current answer.'; }
-  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-label">${label}</span></button><p class="player-status" role="status">${description}</p>${g.nameIndexVersion === 1 ? `<div class="toolbar">${btn('Change name','change-name','small',busy || !connected)}${btn('Leave game','leave-game','small')}</div>` : btn('Leave game','leave-game','small')}</section>`;
+  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-label">${label}</span></button><p class="player-status" role="status">${description}</p>${playerLobbyControls(g)}</section>`;
 }
 function displayView(g: Game) {
   if (g.state.phase==='ended') return results(g,false);
@@ -269,6 +279,7 @@ app.addEventListener('input', e => {
 });
 app.addEventListener('change', e => {
   const el=e.target as HTMLSelectElement; if(el.name==='playerTeam')draftTeam=el.value;
+  if(el.name==='newTeam'){draftTeamChange=el.value;render();return;}
   if(el.dataset.move && game){const p=game.players?.[el.dataset.move];if(p)void perform(()=>api.movePlayer(id,el.dataset.move!,p,el.value));}
 });
 app.addEventListener('submit', e => {
@@ -277,6 +288,10 @@ app.addEventListener('submit', e => {
   if(f.dataset.form==='join-code')void perform(async()=>go('/player/'+await api.findGame(String(d.get('code')))));
   if(f.dataset.form==='player')void perform(()=>api.join(id,String(d.get('playerName')),String(d.get('playerTeam')??'')||undefined));
   if(f.dataset.form==='team')void perform(async()=>{await api.addTeam(id,String(d.get('teamName')));draftTeamName='';});
+  if(f.dataset.form==='change-team' && role==='player' && game?.state.phase==='lobby' && game.settings.mode==='teams' && game.players?.[uid]){
+    const roomId=id, teamId=String(d.get('newTeam')??''), epoch=routeEpoch;
+    void perform(async()=>{await api.changePlayerTeam(roomId,teamId);if(epoch===routeEpoch){teamEditorOpen=false;draftTeamChange='';}},'Team updated.');
+  }
   if(f.dataset.form==='settings' && game){
     const s: Settings={mode:d.get('mode')==='individual'?'individual':'teams',correctPoints:Number(d.get('correctPoints')),incorrectPoints:Number(d.get('incorrectPoints')),eliminateOnIncorrect:d.has('eliminateOnIncorrect'),skipFinalBuzz:d.has('skipFinalBuzz'),midGameJoin:d.has('midGameJoin'),sound:d.has('sound')};
     void perform(()=>api.saveSettings(id,s),'Settings saved.');
@@ -302,11 +317,17 @@ app.addEventListener('click', e => {
     }
     return;
   }
-  if(action==='change-name' && role==='player' && game?.players?.[uid] && game.nameIndexVersion === 1 && game.state.phase !== 'ended'){
+  if(action==='change-name' && role==='player' && game?.players?.[uid] && game.nameIndexVersion === 1 && game.state.phase === 'lobby'){
     const name=prompt('Enter your new name',game.players[uid].name);
     if(name !== null) void perform(()=>api.changePlayerName(id,name),'Name updated.');
     return;
   }
+  if(action==='change-team' && role==='player' && game?.players?.[uid] && game.state.phase==='lobby' && game.settings.mode==='teams'){
+    teamEditorOpen=true;draftTeamChange=game.players[uid].teamId??'';render();
+    app.querySelector<HTMLSelectElement>('select[name="newTeam"]')?.focus();
+    return;
+  }
+  if(action==='cancel-team' && role==='player'){teamEditorOpen=false;draftTeamChange='';render();return;}
   if(action==='leave-game' && role==='player' && game?.players?.[uid]){
     if(confirm('Leave this game? Your player and scores will be saved. You can rejoin using the same code on this browser.')) go('/');
     return;

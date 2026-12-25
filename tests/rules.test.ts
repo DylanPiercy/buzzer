@@ -118,12 +118,10 @@ describe('Realtime Database security',()=>{
   await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'a',generation:legacy.state.generation}));
   await assertFails(join('c','Charlie'));
  });
- it('allows renaming during a live question without changing identity, team, buzz or score history',async()=>{
-  const g=await seed();
-  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation}));
-  const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'correct',current);
-  await assertSucceeds(set(ref(db('host'),path+'/state'),next));
-  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:next.generation}));
+ it('allows renaming in the lobby without changing identity or team',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(join('a','Alice','red'));
   const before=(await get(ref(db('host'),path))).val() as Game;
   await assertSucceeds(rename('a','Alice','Alicia'));
   const after=(await get(ref(db('host'),path))).val() as Game;
@@ -131,6 +129,56 @@ describe('Realtime Database security',()=>{
   expect(after.state).toEqual(before.state);
   expect(after.playerNames?.['n:alice']).toBeUndefined();
   expect(after.playerNames?.['n:alicia']).toBe('a');
+ });
+ it('allows a player to switch to an existing team in the lobby without changing identity or name',async()=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(join('a','Alice','red'));
+  await assertSucceeds(join('b','Bob','blue'));
+  const before=(await get(ref(db('host'),path))).val() as Game;
+  await assertSucceeds(set(ref(db('a'),path+'/players/a/teamId'),'blue'));
+  const after=(await get(ref(db('host'),path))).val() as Game;
+  expect(after.players?.a).toEqual({...before.players?.a,teamId:'blue'});
+  expect(after.playerNames).toEqual(before.playerNames);
+  expect(after.state).toEqual(before.state);
+  await assertFails(set(ref(db('a'),path+'/players/a/teamId'),'missing'));
+  await assertFails(set(ref(db('a'),path+'/players/a/teamId'),'red/name'));
+  await assertFails(remove(ref(db('a'),path+'/players/a/teamId')));
+  await assertFails(set(ref(db('a'),path+'/players/b/teamId'),'red'));
+  await assertFails(set(ref(db('viewer'),path+'/players/a/teamId'),'red'));
+  await assertFails(update(ref(db('a'),path+'/players/a'),{teamId:'red',joinedAt:0}));
+  await assertSucceeds(set(ref(db('host'),path+'/players/a/teamId'),'red'));
+ });
+ it('rejects self-service team changes in individual mode',async()=>{
+  const g=game();g.settings.mode='individual';await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(join('a','Alice'));
+  await assertFails(set(ref(db('a'),path+'/players/a/teamId'),'red'));
+ });
+ it('locks existing names and teams during every non-lobby phase, including mid-game joins',async()=>{
+  const g=game();g.settings.midGameJoin=true;await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(join('a','Alice','red'));
+  await assertSucceeds(join('b','Bob','blue'));
+  const room=(await get(ref(db('host'),path))).val() as Game;
+  const state=transition(room.state,'start',room);
+  await assertSucceeds(set(ref(db('host'),path+'/state'),state));
+  await assertSucceeds(join('c','Charlie','red'));
+  for(const phase of ['open','final','paused','ended'] as const){
+   await assertSucceeds(set(ref(db('host'),path+'/state'),{...state,phase}));
+   await assertFails(rename('a','Alice','Alicia'));
+   await assertFails(rename('a','Alice','ALICE'));
+   await assertFails(set(ref(db('a'),path+'/players/a/teamId'),'blue'));
+   await assertFails(rename('c','Charlie','Charles'));
+   await assertFails(set(ref(db('c'),path+'/players/c/teamId'),'blue'));
+   await assertFails(set(ref(db('host'),path+'/players/a/teamId'),'blue'));
+  }
+  const after=(await get(ref(db('host'),path))).val() as Game;
+  expect(after.players?.a).toMatchObject({name:'Alice',teamId:'red'});
+  expect(after.players?.c).toMatchObject({name:'Charlie',teamId:'red'});
+  expect(after.playerNames).toEqual({'n:alice':'a','n:bob':'b','n:charlie':'c'});
  });
  it('rejects renaming to an existing name, permits case-only changes and frees the previous name',async()=>{
   const g=game();g.settings.mode='individual';await assertSucceeds(set(ref(db('host'),path),g));

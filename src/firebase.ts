@@ -138,7 +138,7 @@ export async function changePlayerName(id: string, name: string) {
   const game = (await get(roomRef(id))).val() as Game | null;
   const player = game?.players?.[user.uid];
   if (!game || !player) throw new Error('You are no longer in this game.');
-  if (game.state.phase === 'ended') throw new Error('Names cannot be changed after the game ends.');
+  if (game.state.phase !== 'lobby') throw new Error('Names can only be changed before the game starts.');
   if (game.nameIndexVersion !== 1 || !player.nameKey) throw new Error('Name changes are not supported for this older game.');
   const owner = game.playerNames?.[nameKey];
   if (owner && owner !== user.uid) throw new Error('That name is already in use. Please choose another.');
@@ -161,6 +161,16 @@ export async function changePlayerName(id: string, name: string) {
     }
     throw error;
   }
+}
+export async function changePlayerTeam(id: string, teamId: string) {
+  const user = await identity();
+  const game = (await get(roomRef(id))).val() as Game | null;
+  const player = game?.players?.[user.uid];
+  if (!game || !player || game.owner === user.uid) throw new Error('You are no longer in this game.');
+  if (game.state.phase !== 'lobby') throw new Error('Teams can only be changed before the game starts.');
+  if (game.settings.mode !== 'teams' || !teamId || !game.teams?.[teamId]) throw new Error('Choose an existing team.');
+  if (player.teamId === teamId) return;
+  await set(roomRef(id, `players/${user.uid}/teamId`), teamId);
 }
 export function presence(id: string, uid: string): () => void {
   const connection = roomRef(id, `presence/${uid}/${randomId()}`);

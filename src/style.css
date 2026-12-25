@@ -318,6 +318,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .buzzer.eliminated { --face-high: #ed9097; --face-low: #ce5966; --rim: #9d3546; --base: #651b2e; --face-text: #351018; }
 .player-status { max-width: 350px; margin-top: 6px; font-size: 1rem; }
 .player-view .toolbar { margin: 0; }
+.team-editor { width: min(100%, 350px); text-align: left; }
+.team-editor .toolbar { justify-content: flex-end; }
 
 /* Results and TV display */
 .results-hero { text-align: center; padding: 28px 0; }
