@@ -263,6 +263,7 @@ select { appearance: auto; }
 .toolbar .button { flex: 0 1 auto; }
 .page-heading .toolbar { margin: 0; }
 .status-list li { justify-content: space-between; }
+.team-members { display: block; margin-top: 4px; color: var(--muted); font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }
 .pill { padding: 5px 10px; border-radius: 100px; font-size: .73rem; font-weight: 700; white-space: nowrap; background: var(--success-bg); color: var(--success); }
 .pill.out { background: var(--danger-bg); color: var(--danger); }
 .pill.active { background: var(--brand-soft); color: var(--brand); }

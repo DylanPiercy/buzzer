@@ -210,15 +210,16 @@ function hostLobby(g: Game) {
 function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
   return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
 }
-function availability(g: Game) {
+function availability(g: Game, showMembers = false) {
   const rows = Object.values(names(g));
   return `<section class="panel"><h2>${g.settings.mode === 'teams' ? 'Teams' : 'Players'}</h2><ul class="status-list">${rows.map(c => {
     const out = !!g.state.excluded?.[c.id], active = g.state.buzz?.competitorId === c.id || g.state.finalCompetitor === c.id;
     const pending = !g.state.competitors?.[c.id];
-    const present = g.settings.mode === 'teams'
-      ? Object.entries(g.players ?? {}).some(([pid,p]) => p.teamId === c.id && online(pid))
-      : online(c.id);
-    return `<li><span>${esc(c.name)}${!present ? ' <small class="muted">· Offline</small>' : ''}</span><span class="pill ${out ? 'out' : active ? 'active' : pending ? 'pending' : 'ready'}">${out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : 'Eligible'}</span></li>`;
+    const members = g.settings.mode === 'teams' ? Object.entries(g.players ?? {}).filter(([,p]) => p.teamId === c.id) : [];
+    const present = g.settings.mode === 'teams' ? members.some(([pid]) => online(pid)) : online(c.id);
+    const memberNames = showMembers && g.settings.mode === 'teams' && members.length
+      ? `<small class="team-members">${members.map(([,p]) => esc(p.name)).join(' · ')}</small>` : '';
+    return `<li><span>${esc(c.name)}${!present ? ' <small class="muted">· Offline</small>' : ''}${memberNames}</span><span class="pill ${out ? 'out' : active ? 'active' : pending ? 'pending' : 'ready'}">${out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : 'Eligible'}</span></li>`;
   }).join('') || '<li class="muted">No competitors yet</li>'}</ul></section>`;
 }
 function answerTimer(g: Game) {
@@ -274,7 +275,7 @@ function playerView(g: Game) {
 }
 function displayView(g: Game) {
   if (g.state.phase==='ended') return results(g,false);
-  return `<div class="page-heading"><div><span class="eyebrow">QUIZ DISPLAY</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns">${invite(g,true)}${playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
+  return `<div class="page-heading"><div><span class="eyebrow">QUIZ DISPLAY</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns">${invite(g,true)}${playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
 }
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
