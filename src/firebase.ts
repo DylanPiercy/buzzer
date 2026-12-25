@@ -4,7 +4,7 @@ import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type H
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, serverTimestamp, type Unsubscribe } from 'firebase/database';
-import { defaults, initialState, transition, canBuzz, competitorId, playerNameKey, teamNameKey, answerDurationMs, type Game, type GameState, type Action, type Settings } from './game';
+import { defaults, joiningClosedMessage, playerAdmission, initialState, transition, canBuzz, competitorId, playerNameKey, teamNameKey, answerDurationMs, type Game, type GameState, type Action, type Settings } from './game';
 
 const env = import.meta.env;
 const emulated = env.VITE_USE_EMULATORS !== 'false';
@@ -104,6 +104,23 @@ export async function findGame(code: string): Promise<string> {
   if (!value || value.expiresAt <= now()) throw new Error('Game not found or expired.');
   return value.gameId;
 }
+function checkPlayerAdmission(g: Game, uid: string): 'open' | 'existing' {
+  if (g.expiresAt <= now()) throw new Error('This game has expired.');
+  const admission = playerAdmission(g,uid);
+  if (admission === 'host') throw new Error('You are the host. Use another browser profile or device to join as a player.');
+  if (admission === 'closed') throw new Error(joiningClosedMessage(g));
+  return admission;
+}
+// A game code may still identify a room for its display. Only player entry enforces
+// admission; existing players retain their identity and can recover a connection.
+export async function findPlayerGame(code: string): Promise<string> {
+  const id = await findGame(code);
+  const user = await identity();
+  const game = (await get(roomRef(id))).val() as Game | null;
+  if (!game) throw new Error('Game not found or expired.');
+  checkPlayerAdmission(game,user.uid);
+  return id;
+}
 // Pairing tickets are random, single-use and valid for five minutes.
 export const pairLifetimeMs = 5 * 60 * 1000;
 export interface DisplayPair { owner: string; createdAt: number; gameId?: string }
@@ -153,11 +170,11 @@ export function watchGame(id: string, cb: (game: Game | null) => void, fail: (er
 }
 export async function join(id: string, name: string, teamId?: string) {
   const user = await identity();
-  name = name.trim();
-  const nameKey = playerNameKey(name);
   const game = (await get(roomRef(id))).val() as Game | null;
   if (!game) throw new Error('Game not found.');
-  if (game.players?.[user.uid]) return; // an existing identity rejoins its original player
+  if (checkPlayerAdmission(game,user.uid) === 'existing') return;
+  name = name.trim();
+  const nameKey = playerNameKey(name);
   if (game.nameIndexVersion !== 1) throw new Error('This game was created before unique player names were introduced. Ask the host to create a new game.');
   if (game.playerNames?.[nameKey]) throw new Error('That name is already in use. Please choose another.');
   try {
@@ -170,7 +187,7 @@ export async function join(id: string, name: string, teamId?: string) {
     // A concurrent join may have won after our initial read.
     if (/permission.denied/i.test(String(error))) {
       const current = (await get(roomRef(id))).val() as Game | null;
-      if (current?.players?.[user.uid]) return;
+      if (current && checkPlayerAdmission(current,user.uid) === 'existing') return;
       if (current?.playerNames?.[nameKey]) throw new Error('That name is already in use. Please choose another.');
     }
     throw error;

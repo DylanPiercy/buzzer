@@ -1,9 +1,50 @@
 import { describe,expect,it } from 'vitest';
-import { defaults,initialState,transition,canBuzz,canUndo,statistics,playerNameKey,teamNameKey,answerDurationMs,answerRemainingMs,questionResolved, type Game, type GameState } from '../src/game';
+import { defaults,joiningOpen,playerAdmission,joiningClosedMessage,initialState,transition,canBuzz,canUndo,statistics,playerNameKey,teamNameKey,answerDurationMs,answerRemainingMs,questionResolved, type Game, type GameState } from '../src/game';
 const fixture = ():Game => ({owner:'host',code:'123456',createdAt:1,expiresAt:9999999999999,settings:{...defaults},teams:{red:{name:'Red'},blue:{name:'Blue'},green:{name:'Green'}},players:{a:{name:'Alice',teamId:'red',joinedAt:1},b:{name:'Bob',teamId:'red',joinedAt:1},c:{name:'Carol',teamId:'blue',joinedAt:1},d:{name:'Dan',teamId:'green',joinedAt:1}},state:initialState()});
 function start(g:Game){g.state=transition(g.state,'start',g);return g;}
 function buz(g:Game,playerId:string,competitorId:string){g.state={...g.state,buzz:{playerId,competitorId,generation:g.state.generation}};}
 function action(g:Game,a:Parameters<typeof transition>[1]){g.state=transition(g.state,a,g);}
+describe('player admission and invite visibility',()=>{
+ it('allows new players and invites in the lobby regardless of mid-game setting',()=>{
+  const g=fixture();
+  for(const enabled of [false,true]){
+   g.settings.midGameJoin=enabled;
+   expect(joiningOpen(g)).toBe(true);
+   expect(playerAdmission(g,'new')).toBe('open');
+  }
+ });
+ it('closes registration and hides invites in every live phase when disabled',()=>{
+  const g=start(fixture());g.settings.midGameJoin=false;
+  for(const phase of ['open','final','judged','paused','ended'] as const){
+   g.state.phase=phase;
+   expect(joiningOpen(g)).toBe(false);
+   expect(playerAdmission(g,'new')).toBe('closed');
+   expect(playerAdmission(g,'a')).toBe('existing');
+   expect(playerAdmission(g,'host')).toBe('host');
+  }
+  expect(joiningClosedMessage(g)).toContain('ended');
+ });
+ it('allows joining only in known live phases when enabled, never after the end',()=>{
+  const g=start(fixture());g.settings.midGameJoin=true;
+  for(const phase of ['open','final','judged','paused'] as const){
+   g.state.phase=phase;
+   expect(joiningOpen(g)).toBe(true);
+   expect(playerAdmission(g,'new')).toBe('open');
+  }
+  g.state.phase='ended';
+  expect(joiningOpen(g)).toBe(false);
+  expect(playerAdmission(g,'new')).toBe('closed');
+ });
+ it('does not interpret a missing or malformed setting as enabled',()=>{
+  const g=start(fixture());
+  for(const value of [undefined,'false','true',1]){
+   g.settings.midGameJoin=value as unknown as boolean;
+   expect(joiningOpen(g)).toBe(false);
+   expect(playerAdmission(g,'new')).toBe('closed');
+  }
+  expect(joiningClosedMessage(g)).toContain('disabled joining');
+ });
+});
 describe('player name keys',()=>{
  it('normalises case and surrounding spaces',()=>{expect(playerNameKey(' Alice ')).toBe(playerNameKey('ALICE'));});
  it('preserves punctuation and avoids escape aliases',()=>{expect(playerNameKey('Dr. A/B[#]$')).toBe('n:dr%2e a%2fb%5b%23%5d%24');expect(playerNameKey('Dr%2e')).not.toBe(playerNameKey('Dr.'));expect(playerNameKey('A.A.')).toBe('n:a%2ea%2e');});

@@ -31,6 +31,21 @@ export function playerNameKey(name: string): string {
 }
 export const teamNameKey = playerNameKey;
 export const initialState = (): GameState => ({ phase: 'lobby', question: 0, completed: 0, generation: 0 });
+// A closed lobby blocks new memberships, not reconnecting registered players.
+export function joiningOpen(g: Pick<Game, 'state' | 'settings'>): boolean {
+  return g.state.phase === 'lobby' ||
+    (g.settings.midGameJoin === true && ['open','final','judged','paused'].includes(g.state.phase));
+}
+export function playerAdmission(g: Game, uid: string): 'host' | 'existing' | 'open' | 'closed' {
+  if (g.owner === uid) return 'host';
+  if (g.players?.[uid]) return 'existing';
+  return joiningOpen(g) ? 'open' : 'closed';
+}
+export function joiningClosedMessage(g: Game): string {
+  return g.state.phase === 'ended'
+    ? 'This game has ended. New players cannot join.'
+    : 'This game has already started and the host has disabled joining during the game.';
+}
 export function competitorId(uid: string, player: Player, settings: Settings): string | undefined {
   return settings.mode === 'teams' ? player.teamId : uid;
 }

@@ -541,3 +541,45 @@ describe('connection recovery snapshots', () => {
   } finally {stopRoom();stopConnection();goOnline(viewer);}
  },30000);
 });
+
+
+describe('mid-game player admission',()=>{
+ it.each(['individual','teams'] as const)('blocks late %s membership and name reservations when the setting is switched off',async(mode)=>{
+  const g=game();g.settings.mode=mode;g.settings.midGameJoin=true;
+  await assertSucceeds(set(ref(db('host'),path),g));
+  if(mode==='teams'){await saveTeam('red','Red');await saveTeam('blue','Blue');}
+  const red=mode==='teams'?'red':undefined, blue=mode==='teams'?'blue':undefined;
+  await assertSucceeds(join('a','Alice',red));await assertSucceeds(join('b','Bob',blue));
+  await assertSucceeds(set(ref(db('host'),path+'/settings/midGameJoin'),false));
+  const before=(await get(ref(db('host'),path))).val() as Game;
+  expect(before.settings.midGameJoin).toBe(false);
+  const started=transition(before.state,'start',before);
+  for(const phase of ['open','final','judged','paused','ended'] as const){
+   await assertSucceeds(set(ref(db('host'),path+'/state'),{...started,phase}));
+   await assertFails(join('late','Late',red));
+   await assertFails(set(ref(db('late'),path+'/playerNames/n:late'),'late'));
+   await assertFails(set(ref(db('host'),path+'/settings/midGameJoin'),true));
+  }
+  const after=(await get(ref(db('host'),path))).val() as Game;
+  expect(after.players).toEqual(before.players);
+  expect(after.playerNames).toEqual(before.playerNames);
+  // Returning registered players and read-only displays remain available.
+  await assertSucceeds(set(ref(db('a'),path+'/presence/a/reconnected'),true));
+  await assertSucceeds(get(ref(db('viewer'),path)));
+ });
+ it.each(['individual','teams'] as const)('permits new %s memberships during live play when explicitly enabled but not after end',async(mode)=>{
+  const g=game();g.settings.mode=mode;g.settings.midGameJoin=true;
+  await assertSucceeds(set(ref(db('host'),path),g));
+  if(mode==='teams'){await saveTeam('red','Red');await saveTeam('blue','Blue');}
+  const red=mode==='teams'?'red':undefined,blue=mode==='teams'?'blue':undefined;
+  await assertSucceeds(join('a','Alice',red));await assertSucceeds(join('b','Bob',blue));
+  const room=(await get(ref(db('host'),path))).val() as Game;
+  const started=transition(room.state,'start',room);
+  for(const phase of ['open','final','judged','paused'] as const){
+   await assertSucceeds(set(ref(db('host'),path+'/state'),{...started,phase}));
+   await assertSucceeds(join('late-'+phase,'Late '+phase,red));
+  }
+  await assertSucceeds(set(ref(db('host'),path+'/state'),{...started,phase:'ended'}));
+  await assertFails(join('late-ended','Late ended',red));
+ });
+});

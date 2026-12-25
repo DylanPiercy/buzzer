@@ -1,6 +1,6 @@
 import './style.css';
 import QRCode from 'qrcode';
-import { defaults, canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
+import { defaults, joiningOpen, joiningClosedMessage, playerAdmission, canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
 import * as api from './firebase';
 import { ConnectionRecovery, connectionLabels, type ConnectionStatus } from './connection-recovery';
 import { gameEffect, CountdownCues } from './game-effects';
@@ -333,7 +333,7 @@ async function loadRoute() {
   try {
     uid = (await api.identity()).uid;
     if (epoch !== routeEpoch) return;
-    if (role === 'join' && /^\d{6}$/.test(draftCode)) { const found = await api.findGame(draftCode); if (epoch === routeEpoch) go('/player/' + found); return; }
+    if (role === 'join' && /^\d{6}$/.test(draftCode)) { const found = await api.findPlayerGame(draftCode); if (epoch === routeEpoch) go('/player/' + found); return; }
     if (role === 'display-pair') { await openPairTicket(epoch); return; }
     if (role === 'pair') {
       if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('Invalid display pairing link.');
@@ -408,6 +408,7 @@ function confirmPair() {
   return `<section class="panel narrow"><h1>Connect a display</h1><p>Choose your game to show on the TV.</p><form data-form="pair-game"><label>Game<select name="pairGame">${pairGames.map(g => `<option value="${esc(g.id)}" ${selected(g.id === pairGameId)}>Game ${esc(g.code)}</option>`).join('')}</select></label><button class="button primary" ${disabled(busy || !connected)}>Connect display</button><a class="button" data-nav="/" href="/">Cancel</a></form></section>`;
 }
 function invite(g: Game, display = false) {
+  if (!joiningOpen(g)) return '';
   return `<section class="panel invite"><div><h2>Join the quiz</h2><div class="join-code">${esc(g.code)}</div><p>Enter this code or scan the QR code.</p>${!display ? copyRow(joinLink(g.code), 'Copy link') : ''}</div>${qr(g.code)}</section>`;
 }
 function playerList(g: Game, editable: boolean) {
@@ -421,7 +422,7 @@ function settings(g: Game) {
   const correct=settingsEdits.value('correctPoints',String(s.correctPoints));
   const incorrect=settingsEdits.value('incorrectPoints',String(s.incorrectPoints));
   const countdown=Number(settingsEdits.value('answerTimeSeconds',String(s.answerTimeSeconds??0)));
-  return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(mode==='teams')}>Teams</option><option value="individual" ${selected(mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds"><option value="0" ${selected(countdown===0)}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(countdown===seconds)}>${seconds} seconds</option>`).join('')}</select><small>The timer is a visual and audible cue; the host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow joining during the game'],['sound','Buzzer sound (host and display)'],['countdownSoundEffects','Countdown sound effects (host and display)'],['gameSoundEffects','Game sound effects (display)'],['displayAnimations','Display animations']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(settingsEdits.value(key,s[key] ?? defaults[key] ?? false)===true)}><span>${label}</span></label>`).join('')}<button type="button" class="button small" data-action="retry-settings" ${settingsFailed?'':'hidden'}>Retry</button></form></section>`;
+  return `<section class="panel"><div class="section-heading"><h2>Game settings</h2><span class="settings-status ${settingsEdits.hasInvalid || settingsFailed ? 'settings-error' : ''}" data-settings-status role="status">${esc(settingsStatus())}</span></div><form data-form="settings" class="settings"><label>Game mode<select name="mode"><option value="teams" ${selected(mode==='teams')}>Teams</option><option value="individual" ${selected(mode==='individual')}>Individual</option></select></label><div class="setting-points"><label>Correct answer points<input name="correctPoints" type="number" min="0" max="100" step="1" value="${esc(correct)}" aria-invalid="${settingsEdits.invalid('correctPoints')}" required></label><label>Incorrect answer points<input name="incorrectPoints" type="number" min="-100" max="0" step="1" value="${esc(incorrect)}" aria-invalid="${settingsEdits.invalid('incorrectPoints')}" required></label></div><label>Answer countdown<select name="answerTimeSeconds"><option value="0" ${selected(countdown===0)}>Off</option>${Array.from({length:13},(_,i)=>i+3).map(seconds=>`<option value="${seconds}" ${selected(countdown===seconds)}>${seconds} seconds</option>`).join('')}</select><small>The timer is a visual and audible cue; the host still decides the answer.</small></label>${([['eliminateOnIncorrect','Eliminate on incorrect answer'],['skipFinalBuzz','Skip final competitor’s buzz'],['midGameJoin','Allow new players to join during the game'],['sound','Buzzer sound (host and display)'],['countdownSoundEffects','Countdown sound effects (host and display)'],['gameSoundEffects','Game sound effects (display)'],['displayAnimations','Display animations']] as const).map(([key,label]) => `<label class="check-row"><input name="${key}" type="checkbox" ${checked(settingsEdits.value(key,s[key] ?? defaults[key] ?? false)===true)}><span>${label}</span></label>`).join('')}<button type="button" class="button small" data-action="retry-settings" ${settingsFailed?'':'hidden'}>Retry</button></form></section>`;
 }
 function displayConnections(g: Game) {
   const displays=connectedDisplays(g.displays);
@@ -475,12 +476,13 @@ function stage(g: Game, host = false) {
 function hostGame(g: Game) {
   const off = busy || !connected;
   const judged = g.state.phase === 'judged';
-  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn('Scan display QR','scan-display','small',off)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}${displayConnections(g)}`;
+  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn('Scan display QR','scan-display','small',off)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${joiningOpen(g) ? invite(g) : ''}${displayConnections(g)}`;
 }
 function joinPlayer(g: Game) {
   const teams = Object.entries(g.teams ?? {});
-  if (g.state.phase==='ended' || g.state.phase!=='lobby' && !g.settings.midGameJoin) return '<section class="panel narrow"><h1>Joining closed</h1><p>Ask the host to create a new game.</p></section>';
-  if (g.owner === uid) return '<section class="panel narrow"><h1>You are the host</h1><p>Use a different browser profile or device to join as a player.</p></section>';
+  const admission = playerAdmission(g,uid);
+  if (admission === 'host') return '<section class="panel narrow"><h1>You are the host</h1><p>Use a different browser profile or device to join as a player.</p></section>';
+  if (admission === 'closed') return `<section class="panel narrow"><h1>Joining closed</h1><p>${esc(joiningClosedMessage(g))}</p><a class="button" href="/" data-nav="/">Back to home</a></section>`;
   return `<section class="panel narrow"><span class="eyebrow">GAME ${esc(g.code)}</span><h1>Join the table.</h1><form data-form="player"><label>Your name<input name="playerName" maxlength="32" autocomplete="nickname" value="${esc(draftName)}" required></label>${g.settings.mode==='teams' ? `<label>Your team<select name="playerTeam" required><option value="">Choose a team</option>${teams.map(([tid,t]) => `<option value="${esc(tid)}" ${selected(draftTeam===tid)}>${esc(t.name)}</option>`).join('')}</select></label>` : ''}<button class="button primary" ${disabled(busy || !connected || (g.settings.mode==='teams' && !teams.length))}>Join game →</button></form>${g.settings.mode==='teams' && !teams.length ? '<p class="muted">Waiting for the host to create teams.</p>' : ''}</section>`;
 }
 function playerLobbyControls(g: Game) {
@@ -522,7 +524,7 @@ function displayLobbyTeams(g: Game) {
 function displayView(g: Game) {
   const name=connectedDisplays(g.displays).find(d=>d.id===displayConnection?.id)?.name;
   if (g.state.phase==='ended') return `<div class="page-heading"><span class="eyebrow">${esc(name ?? 'Quiz display')}</span>${btn('Leave display','leave-display','small')}</div>${results(g,false)}`;
-  return `<div class="page-heading"><div><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}${btn('Leave display','leave-display','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${invite(g,true)}`}`;
+  return `<div class="page-heading"><div><span class="eyebrow">${esc(name ?? 'Quiz display')}</span><h2>${g.state.phase==='lobby'?'Join the game':`Game ${esc(g.code)}`}</h2></div><div class="toolbar">${btn('Enable sound','sound','small')}${btn('Full screen','fullscreen','small')}${btn('Leave display','leave-display','small')}</div></div>${g.state.phase==='lobby' ? `<div class="columns${g.settings.mode==='teams'?' display-lobby':''}">${invite(g,true)}${g.settings.mode==='teams'?displayLobbyTeams(g):playerList(g,false)}</div>` : `${stage(g)}<div class="columns">${availability(g,true)}${scoreTable(statistics(g))}</div>${joiningOpen(g)?invite(g,true):''}`}`;
 }
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
@@ -583,7 +585,7 @@ app.addEventListener('change', e => {
 app.addEventListener('submit', e => {
   e.preventDefault(); enableAudio();
   const f=e.target as HTMLFormElement, d=new FormData(f);
-  if(f.dataset.form==='join-code')void perform(async()=>go('/player/'+await api.findGame(String(d.get('code')))));
+  if(f.dataset.form==='join-code')void perform(async()=>go('/player/'+await api.findPlayerGame(String(d.get('code')))));
   if(f.dataset.form==='display-code')void perform(async()=>go('/display/'+await api.findGame(String(d.get('code')))));
   if(f.dataset.form==='pair-game' && role==='pair'){
     const gameId=String(d.get('pairGame')), token=id, epoch=routeEpoch;
