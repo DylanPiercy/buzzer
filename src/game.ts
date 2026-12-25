@@ -1,7 +1,7 @@
 export type Mode = 'teams' | 'individual';
 export type Phase = 'lobby' | 'open' | 'final' | 'paused' | 'ended';
 export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
-export interface Player { name: string; teamId?: string; joinedAt: number }
+export interface Player { name: string; nameKey?: string; teamId?: string; joinedAt: number }
 export interface Team { name: string }
 export type Players = Record<string, Player>;
 export type Teams = Record<string, Team>;
@@ -15,9 +15,16 @@ export interface StateCore {
   attempts?: Record<string, Attempt>;
 }
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
-export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>> }
+export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; nameIndexVersion?: 1; playerNames?: Record<string, string>; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>> }
 export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
 export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, skipFinalBuzz: true, midGameJoin: false, sound: true };
+// Encode RTDB-forbidden key characters without losing punctuation or introducing aliases.
+// Keep this in sync with the player nameKey validation in database.rules.json.
+export function playerNameKey(name: string): string {
+  name = name.trim();
+  if (!name || name.length > 32 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('Enter a name between 1 and 32 characters without control characters.');
+  return 'n:' + name.toLowerCase().replaceAll('%', '%25').replaceAll('.', '%2e').replaceAll('#', '%23').replaceAll('$', '%24').replaceAll('[', '%5b').replaceAll(']', '%5d').replaceAll('/', '%2f');
+}
 export const initialState = (): GameState => ({ phase: 'lobby', question: 0, completed: 0, generation: 0 });
 export function competitorId(uid: string, player: Player, settings: Settings): string | undefined {
   return settings.mode === 'teams' ? player.teamId : uid;

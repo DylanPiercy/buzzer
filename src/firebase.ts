@@ -1,8 +1,8 @@
 import { randomId } from './id';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
-import { getDatabase, connectDatabaseEmulator, ref, get, set, remove, onValue, onDisconnect, runTransaction, type Unsubscribe } from 'firebase/database';
-import { defaults, initialState, transition, canBuzz, competitorId, type Game, type GameState, type Action, type Settings, type Buzz } from './game';
+import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, type Unsubscribe } from 'firebase/database';
+import { defaults, initialState, transition, canBuzz, competitorId, playerNameKey, type Game, type GameState, type Action, type Settings, type Buzz } from './game';
 
 const env = import.meta.env;
 const emulated = env.VITE_USE_EMULATORS !== 'false';
@@ -63,7 +63,7 @@ export async function createGame(): Promise<string> {
     const id = randomId();
     const code = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
     const createdAt = now(), expiresAt = createdAt + 48 * 60 * 60 * 1000;
-    const game: Game = { owner: user.uid, code, createdAt, expiresAt, settings: { ...defaults }, state: initialState() };
+    const game: Game = { owner: user.uid, code, createdAt, expiresAt, nameIndexVersion: 1, settings: { ...defaults }, state: initialState() };
     await set(roomRef(id), game);
     try {
       const claim = await runTransaction(codeRef(code), value => !value || value.expiresAt <= now() ? { gameId: id, owner: user.uid, expiresAt } : undefined, { applyLocally: false });
@@ -86,8 +86,27 @@ export function watchGame(id: string, cb: (game: Game | null) => void, fail: (er
 export async function join(id: string, name: string, teamId?: string) {
   const user = await identity();
   name = name.trim();
-  if (!name || name.length > 32) throw new Error('Enter a name between 1 and 32 characters.');
-  await set(roomRef(id, `players/${user.uid}`), { name, joinedAt: now(), ...(teamId ? { teamId } : {}) });
+  const nameKey = playerNameKey(name);
+  const game = (await get(roomRef(id))).val() as Game | null;
+  if (!game) throw new Error('Game not found.');
+  if (game.players?.[user.uid]) return; // an existing identity rejoins its original player
+  if (game.nameIndexVersion !== 1) throw new Error('This game was created before unique player names were introduced. Ask the host to create a new game.');
+  if (game.playerNames?.[nameKey]) throw new Error('That name is already in use. Please choose another.');
+  try {
+    // Both records are committed together; Firebase rules prevent concurrent duplicate claims.
+    await update(roomRef(id), {
+      [`players/${user.uid}`]: { name, nameKey, joinedAt: now(), ...(teamId ? { teamId } : {}) },
+      [`playerNames/${nameKey}`]: user.uid
+    });
+  } catch (error) {
+    // A concurrent join may have won after our initial read.
+    if (/permission.denied/i.test(String(error))) {
+      const current = (await get(roomRef(id))).val() as Game | null;
+      if (current?.players?.[user.uid]) return;
+      if (current?.playerNames?.[nameKey]) throw new Error('That name is already in use. Please choose another.');
+    }
+    throw error;
+  }
 }
 export function presence(id: string, uid: string): () => void {
   const connection = roomRef(id, `presence/${uid}/${randomId()}`);
@@ -107,9 +126,16 @@ export async function addTeam(id: string, name: string, teamId = randomId()) {
   await set(roomRef(id, `teams/${teamId}`), { name });
 }
 export async function removeTeam(id: string, teamId: string) { await remove(roomRef(id, `teams/${teamId}`)); }
-export async function removePlayer(id: string, uid: string) { await remove(roomRef(id, `players/${uid}`)); }
-export async function movePlayer(id: string, uid: string, player: { name: string; joinedAt: number }, teamId: string) {
-  await set(roomRef(id, `players/${uid}`), { name: player.name, joinedAt: player.joinedAt, teamId });
+export async function removePlayer(id: string, uid: string) {
+  const player = (await get(roomRef(id, `players/${uid}`))).val() as { nameKey?: string } | null;
+  if (!player) return;
+  await update(roomRef(id), {
+    [`players/${uid}`]: null,
+    ...(player.nameKey ? { [`playerNames/${player.nameKey}`]: null } : {})
+  });
+}
+export async function movePlayer(id: string, uid: string, _player: { name: string; joinedAt: number }, teamId: string) {
+  await set(roomRef(id, `players/${uid}/teamId`), teamId);
 }
 export async function buzz(id: string, game: Game, uid: string): Promise<boolean> {
   const player = game.players?.[uid];
