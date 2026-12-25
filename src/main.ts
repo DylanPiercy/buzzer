@@ -66,7 +66,20 @@ let draftName = '', draftTeam = '', draftCode = '', draftTeamName = '';
 let teamEditorOpen = false, draftTeamChange = '';
 let wake: WakeLockSentinel | undefined;
 let audioContext: AudioContext | undefined;
-const displayAudio = new DisplayAudio();
+const isDisplayFlow = () => role === 'display' || role === 'display-pair' || role === 'display-entry';
+let displayWantsSound = true;
+let displaySoundRequest = 0;
+const displayAudio = new DisplayAudio(undefined,()=>{if(isDisplayFlow())render();});
+function requestDisplaySound(explicit = false) {
+  if (!isDisplayFlow() || !displayWantsSound || displayAudio.enabled) return;
+  const epoch = routeEpoch, request = ++displaySoundRequest;
+  // Invoke resume synchronously, before the first await, to retain any user activation.
+  void displayAudio.enable().then(enabled=>{
+    if(epoch!==routeEpoch || request!==displaySoundRequest || !isDisplayFlow() || !displayWantsSound)return;
+    if(explicit)notice=enabled?'Sound enabled on this display.':'Sound could not be enabled on this display.';
+    render();
+  });
+}
 const activeAudio = () => role === 'display' ? displayAudio.context : audioContext;
 let closePair: (() => Promise<void>) | undefined;
 let pairToken = '', pairExpiresAt = 0, pairExpired = false, pairGameId = '';
@@ -160,7 +173,7 @@ function playBuzz() {
   };
 }
 function enableAudio() {
-  if (role === 'display') return; // Only the explicit toggle may enable display sound.
+  if (isDisplayFlow()) return; // Displays use their own AudioContext.
   try { audioContext ??= new AudioContext(); void audioContext.resume().catch(() => {}); } catch { /* optional audio */ }
 }
 let wakePending = false;
@@ -378,12 +391,20 @@ function startRoomWatch() {
   if (current()) unwatch = stop; else stop();
 }
 async function loadRoute() {
-  displayAudio.disable();
+  const wasDisplayFlow = isDisplayFlow();
   resetSettingsEdits(closingLobbyEpoch!==routeEpoch); const epoch = ++routeEpoch; clearDisplayPresence(); dismissDialog(); roomToWatch=undefined; stopRoomWatch(); disposePair(); pairToken = pairGameId = ''; pairExpiresAt = 0; pairExpired = false; pairGames = []; unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; resetEffects(); draftName = draftTeam = draftTeamName = draftTeamChange = ''; teamEditorOpen = false;
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : path === 'display-code' ? 'display-entry'
     : (path === 'display' && !gameId) || path === 'pair-display' ? 'display-pair' : path === 'pair' ? 'pair'
     : ['host','player','display','stats'].includes(path) ? path as typeof role : 'home';
+  if (isDisplayFlow()) {
+    if (!wasDisplayFlow) displayWantsSound=true;
+    // Preserve the context unlocked while opening/pairing the display.
+    requestDisplaySound();
+  } else if (wasDisplayFlow) {
+    displayAudio.disable();
+    displayWantsSound=true;
+  }
   if (['host','player','display','stats'].includes(role)) recovery.waitForRoom();
   else recovery.roomReady(Date.now());
   connected = recovery.ready;
@@ -582,8 +603,8 @@ function displayLobbyTeams(g: Game) {
   return `<section class="panel"><div class="section-heading"><h2>Teams</h2><span class="count">${players.length} joined · ${players.filter(([pid])=>online(pid)).length} online</span></div>${groups.length ? `<div class="lobby-team-grid">${groups.join('')}</div>` : '<p>Waiting for the host to create teams.</p>'}</section>`;
 }
 function displaySoundButton() {
-  const label=displayAudio.pending?'Enabling sound…':displayAudio.enabled?'Disable sound':'Enable sound';
-  return `<button type="button" class="button small" data-action="sound" aria-pressed="${displayAudio.enabled}" ${disabled(displayAudio.pending)}>${label}</button>`;
+  const label=displayAudio.enabled?'Disable sound':'Enable sound';
+  return `<button type="button" class="button small" data-action="sound" aria-pressed="${displayAudio.enabled}">${label}</button>`;
 }
 function displayView(g: Game) {
   const name=connectedDisplays(g.displays).find(d=>d.id===displayConnection?.id)?.name;
@@ -666,6 +687,13 @@ app.addEventListener('submit', e => {
   }
   if(f.dataset.form==='settings')void flushSettings();
 });
+function unlockDisplayOnInteraction(event: Event) {
+  if (!event.isTrusted || !isDisplayFlow() || !displayWantsSound || displayAudio.enabled) return;
+  if (event.target instanceof Element && event.target.closest('[data-action="sound"]')) return;
+  requestDisplaySound();
+}
+document.addEventListener('click',unlockDisplayOnInteraction,true);
+document.addEventListener('keydown',unlockDisplayOnInteraction,true);
 app.addEventListener('click', async e => {
   const target=(e.target as HTMLElement).closest<HTMLElement>('[data-action],[data-copy],[data-nav],[data-remove-player],[data-remove-team],[data-rename-team],[data-remove-display]');
   if(!target)return;
@@ -757,15 +785,12 @@ app.addEventListener('click', async e => {
   if(action==='clear'){error=notice='';render();return;}
   if(action==='sound' && role==='display'){
     if(displayAudio.enabled){
+      displayWantsSound=false;
       displayAudio.disable();
       notice='Sound disabled on this display.';render();
-    }else if(!displayAudio.pending){
-      const enabling=displayAudio.enable();render();
-      const enabled=await enabling;
-      if(stillHere() && role==='display'){
-        notice=enabled?'Sound enabled on this display.':'Sound could not be enabled on this display.';
-        render();
-      }
+    }else{
+      displayWantsSound=true;
+      requestDisplaySound(true);
     }
     return;
   }
