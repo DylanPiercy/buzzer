@@ -2,6 +2,7 @@ import './style.css';
 import QRCode from 'qrcode';
 import { defaults, joiningOpen, joiningClosedMessage, playerAdmission, canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type GameState, type Action, type Stats } from './game';
 import * as api from './firebase';
+import { vibrateAcceptedBuzz } from './buzz-feedback';
 import { ConnectionRecovery, connectionLabels, type ConnectionStatus } from './connection-recovery';
 import { gameEffect, CountdownCues } from './game-effects';
 import { playGameSound } from './game-sounds';
@@ -694,7 +695,14 @@ app.addEventListener('click', async e => {
   if(action==='fullscreen'){if(!document.documentElement.requestFullscreen){notice='Full screen is unavailable in this browser.';render();return;}void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{notice='Full screen is unavailable in this browser.';render();});return;}
   if(action==='new-pair' && role==='display-pair'){replaceRoute('/display');return;}
   if(action==='create'){void perform(async()=>go('/host/'+await api.createGame()));return;}
-  if(action==='buzz' && game){const g=game;void perform(async()=>{await api.buzz(id,g,uid);});return;}
+  if(action==='buzz' && role==='player' && game){
+    const g=game, playerId=uid;
+    void perform(async()=>{
+      const accepted=await api.buzz(roomId,g,playerId);
+      vibrateAcceptedBuzz(accepted,stillHere() && role==='player' && uid===playerId && document.visibilityState==='visible');
+    });
+    return;
+  }
   if(game && role==='host' && action){
     if(action==='start' && !canStartGame(game))return;
     const question=game.state.question, generation=game.state.generation;
