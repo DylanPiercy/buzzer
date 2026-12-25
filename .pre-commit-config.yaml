@@ -1,0 +1,29 @@
+# Managed by precommit.sh (v6) - safe to regenerate, hand edits will be overwritten.
+repos:
+  # ESLint
+  - repo: local
+    hooks:
+      - id: frontend-eslint
+        name: ESLint
+        entry: node_modules/.bin/eslint --fix
+        language: system
+        files: \.ts$
+        types: [file]
+  # Stylelint: CSS ONLY
+  - repo: local
+    hooks:
+      - id: frontend-stylelint
+        name: Stylelint CSS
+        entry: node_modules/.bin/stylelint --fix
+        language: system
+        files: \.css$
+        types: [file]
+  # Prettier
+  - repo: local
+    hooks:
+      - id: frontend-prettier
+        name: Prettier
+        entry: node_modules/.bin/prettier --write
+        language: system
+        files: \.(ts|html|css)$
+        types: [file]

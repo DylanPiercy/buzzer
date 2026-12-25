@@ -60,3 +60,6 @@ Desktop.ini
 .cache/
 .temp/
 .tmp/
+
+# Scripts
+precommit.sh
