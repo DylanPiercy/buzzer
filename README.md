@@ -85,6 +85,8 @@ When prompted, select the **buzzer** project and assign an alias, e.g. `default`
 7. From Firebase Hosting, add custom domain `buzzer.dylanpiercy.co.uk`, then add exactly the DNS record(s) specified by Firebase at your existing domain provider. Do not remove or change the portfolio's apex-domain records. Firebase provisions HTTPS. No additional domain purchase is needed.
 8. Test a small real-device game before the quiz. On the Spark plan, 10 players + host + display are comfortably below the documented 100 concurrent RTDB connections; actual quota usage depends on traffic.
 
+The Firebase Hosting aliases `buzzer-webapp.web.app` and `buzzer-webapp.firebaseapp.com` automatically redirect to `https://buzzer.dylanpiercy.co.uk`, preserving paths, query parameters and fragments. The redirect runs before Firebase initialises. Localhost, LAN development and other hostnames are unaffected. Anonymous sessions created on an alias before this change do not transfer to the custom domain.
+
 To keep using the local emulators after configuring production, leave the development configuration at its default (or `VITE_USE_EMULATORS=true` in `.env.local`). Vite loads the production-specific file for builds.
 
 ## Implementation notes

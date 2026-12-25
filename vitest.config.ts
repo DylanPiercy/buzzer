@@ -1,2 +1,2 @@
 import { defineConfig } from 'vitest/config';
-export default defineConfig({ test: { include: ['tests/game.test.ts', 'tests/history.test.ts'] } });
+export default defineConfig({ test: { include: ['tests/game.test.ts', 'tests/history.test.ts', 'tests/canonical.test.ts'] } });
