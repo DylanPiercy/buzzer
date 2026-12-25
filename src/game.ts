@@ -1,23 +1,24 @@
 export type Mode = 'teams' | 'individual';
 export type Phase = 'lobby' | 'open' | 'final' | 'paused' | 'ended';
-export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
+export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; answerTimeSeconds?: number; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
 export interface Player { name: string; nameKey?: string; teamId?: string; joinedAt: number }
 export interface Team { name: string }
 export type Players = Record<string, Player>;
 export type Teams = Record<string, Team>;
 export interface Competitor { name: string; id: string }
-export interface Buzz { playerId: string; competitorId: string; generation: number }
+export interface Buzz { playerId: string; competitorId: string; generation: number; answerStartedAt?: number }
 export interface Attempt { question: number; competitorId: string; playerId?: string; result: 'correct' | 'incorrect' | 'dismissed'; buzzed: boolean; points: number }
 export interface StateCore {
   phase: Phase; question: number; completed: number; generation: number;
   competitors?: Record<string, Competitor>; excluded?: Record<string, true>;
   buzz?: Buzz; finalCompetitor?: string; resumePhase?: 'open' | 'final';
   attempts?: Record<string, Attempt>;
+  pausedAnswerMs?: number;
 }
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
 export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; nameIndexVersion?: 1; playerNames?: Record<string, string>; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>> }
 export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
-export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, skipFinalBuzz: true, midGameJoin: false, sound: true };
+export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, answerTimeSeconds: 0, skipFinalBuzz: true, midGameJoin: false, sound: true };
 // Encode RTDB-forbidden key characters without losing punctuation or introducing aliases.
 // Keep this in sync with the player nameKey validation in database.rules.json.
 export function playerNameKey(name: string): string {
@@ -46,8 +47,18 @@ export function canBuzz(state: GameState, uid: string, player: Player | undefine
 const core = (state: GameState): StateCore => { const { undo: _undo, ...rest } = state; return structuredClone(rest); };
 const signature = (buzz?: Buzz) => buzz ? `${buzz.playerId}:${buzz.generation}` : undefined;
 export function canUndo(state: GameState): boolean { return !!state.undo && signature(state.buzz) === state.undo.expectedBuzz; }
+export function answerDurationMs(settings: Settings): number {
+  const seconds = settings.answerTimeSeconds ?? 0;
+  return Number.isInteger(seconds) && seconds >= 3 && seconds <= 15 ? seconds * 1000 : 0;
+}
+export function answerRemainingMs(state: StateCore, settings: Settings, time: number): number | undefined {
+  const duration = answerDurationMs(settings), started = state.buzz?.answerStartedAt;
+  if (!duration || started === undefined || !Number.isFinite(started) || (state.phase !== 'open' && state.phase !== 'paused')) return undefined;
+  const remaining = state.phase === 'paused' ? state.pausedAnswerMs : duration - (time - started);
+  return remaining === undefined ? undefined : Math.max(0, Math.min(duration, remaining));
+}
 function configureOpen(state: StateCore, settings: Settings) {
-  delete state.buzz; delete state.finalCompetitor; delete state.resumePhase;
+  delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs;
   const remaining = eligible(state);
   if (settings.skipFinalBuzz && remaining.length === 1) {
     state.phase = 'final'; state.finalCompetitor = remaining[0];
@@ -71,12 +82,18 @@ function record(state: StateCore, result: Attempt['result'], game: Game) {
   state.attempts = { ...state.attempts, [String(state.generation).padStart(10, '0')]: attempt };
 }
 // Pure state transition. Every new window has a strictly increasing generation.
-export function transition(current: GameState, action: Action, game: Game): GameState {
+export function transition(current: GameState, action: Action, game: Game, time = Date.now()): GameState {
   if (action === 'undo') {
     if (!canUndo(current)) throw new Error('This action can no longer be undone.');
     const restored = structuredClone(current.undo!.before);
     restored.generation = current.generation + 1;
-    if (restored.buzz) restored.buzz.generation = restored.generation;
+    if (restored.buzz) {
+      restored.buzz.generation = restored.generation;
+      // Undoing a pause resumes the frozen countdown; other restores retain the original timer.
+      if (restored.phase === 'open' && current.phase === 'paused' && current.pausedAnswerMs !== undefined && answerDurationMs(game.settings)) {
+        restored.buzz.answerStartedAt = time - (answerDurationMs(game.settings) - current.pausedAnswerMs);
+      }
+    }
     return restored;
   }
   const previous = core(current);
@@ -110,16 +127,22 @@ export function transition(current: GameState, action: Action, game: Game): Game
     }
   } else if (action === 'pause') {
     if (!active) throw new Error('Game cannot be paused.');
+    const remaining = answerRemainingMs(state, game.settings, time);
+    if (remaining !== undefined) state.pausedAnswerMs = remaining;
+    else delete state.pausedAnswerMs;
     state.resumePhase = state.phase as 'open' | 'final'; state.phase = 'paused';
   } else if (action === 'resume') {
     if (state.phase !== 'paused' || !state.resumePhase) throw new Error('Game is not paused.');
-    state.phase = state.resumePhase; delete state.resumePhase;
+    if (state.buzz && state.pausedAnswerMs !== undefined && answerDurationMs(game.settings)) {
+      state.buzz.answerStartedAt = time - (answerDurationMs(game.settings) - state.pausedAnswerMs);
+    }
+    state.phase = state.resumePhase; delete state.resumePhase; delete state.pausedAnswerMs;
   } else if (action === 'end') {
     if (!active && state.phase !== 'paused') throw new Error('Game is not active.');
     if (state.buzz) record(state, 'dismissed', game);
     // Count the unfinished question only if at least one attempt was made.
     if (Object.values(state.attempts ?? {}).some(a => a.question === state.question)) state.completed++;
-    state.phase = 'ended'; delete state.buzz; delete state.finalCompetitor; delete state.resumePhase;
+    state.phase = 'ended'; delete state.buzz; delete state.finalCompetitor; delete state.resumePhase; delete state.pausedAnswerMs;
   }
   state.generation = current.generation + 1;
   if (state.buzz) state.buzz.generation = state.generation;

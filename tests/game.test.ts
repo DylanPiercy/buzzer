@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { defaults,initialState,transition,canBuzz,canUndo,statistics,playerNameKey, type Game, type GameState } from '../src/game';
+import { defaults,initialState,transition,canBuzz,canUndo,statistics,playerNameKey,answerDurationMs,answerRemainingMs, type Game, type GameState } from '../src/game';
 const fixture = ():Game => ({owner:'host',code:'123456',createdAt:1,expiresAt:9999999999999,settings:{...defaults},teams:{red:{name:'Red'},blue:{name:'Blue'},green:{name:'Green'}},players:{a:{name:'Alice',teamId:'red',joinedAt:1},b:{name:'Bob',teamId:'red',joinedAt:1},c:{name:'Carol',teamId:'blue',joinedAt:1},d:{name:'Dan',teamId:'green',joinedAt:1}},state:initialState()});
 function start(g:Game){g.state=transition(g.state,'start',g);return g;}
 function buz(g:Game,playerId:string,competitorId:string){g.state={...g.state,buzz:{playerId,competitorId,generation:g.state.generation}};}
@@ -26,4 +26,80 @@ describe('game engine',()=>{
  it('mid-game individual joins become eligible next question',()=>{const g=fixture();g.settings.mode='individual';start(g);g.players!.e={name:'Eve',joinedAt:2};expect(canBuzz(g.state,'e',g.players!.e,g.settings)).toBe(false);action(g,'next');expect(canBuzz(g.state,'e',g.players!.e,g.settings)).toBe(true);});
  it('keeps individual scores and shows the new name after renaming during a question',()=>{const g=fixture();g.settings.mode='individual';start(g);buz(g,'a','a');action(g,'correct');expect(g.state.competitors?.a.name).toBe('Alice');g.players!.a.name='Alicia';expect(statistics(g).find(r=>r.id==='a')).toMatchObject({name:'Alicia',points:1,correct:1,buzzes:1});expect(canBuzz(g.state,'a',g.players!.a,g.settings)).toBe(true);});
  it('survives database round-trip omission of empty maps',()=>{const g=start(fixture());const s:GameState=JSON.parse(JSON.stringify(g.state));expect(canBuzz(s,'a',g.players!.a,g.settings)).toBe(true);});
+});
+
+describe('answer countdown',()=>{
+ const timed = (seconds=5, eliminate=true) => {
+  const g=fixture();g.settings.answerTimeSeconds=seconds;g.settings.eliminateOnIncorrect=eliminate;g.settings.incorrectPoints=-1;start(g);buz(g,'a','red');g.state.buzz!.answerStartedAt=10000;return g;
+ };
+ it('defaults to off and accepts only integer durations between 3 and 15 seconds',()=>{
+  expect(defaults.answerTimeSeconds).toBe(0);
+  for(const seconds of [undefined,0,2,16,3.5,-1]) expect(answerDurationMs({...defaults,answerTimeSeconds:seconds})).toBe(0);
+  expect(answerDurationMs({...defaults,answerTimeSeconds:3})).toBe(3000);
+  expect(answerDurationMs({...defaults,answerTimeSeconds:15})).toBe(15000);
+ });
+ it('counts from the accepted buzz, clamps to zero and leaves the answer pending',()=>{
+  const g=timed();
+  expect(answerRemainingMs(g.state,g.settings,9000)).toBe(5000);
+  expect(answerRemainingMs(g.state,g.settings,12500)).toBe(2500);
+  expect(answerRemainingMs(g.state,g.settings,15000)).toBe(0);
+  expect(answerRemainingMs(g.state,g.settings,90000)).toBe(0);
+  expect(g.state.buzz?.playerId).toBe('a');
+  expect(canBuzz(g.state,'c',g.players!.c,g.settings)).toBe(false);
+  expect(statistics(g).find(r=>r.id==='red')).toMatchObject({incorrect:0,points:0});
+ });
+ it('allows every judgement before and after the countdown expires',()=>{
+  for(const time of [12000,16000]){
+   const correct=timed();correct.state=transition(correct.state,'correct',correct,time);
+   expect(correct.state.question).toBe(2);
+   expect(statistics(correct).find(r=>r.id==='red')).toMatchObject({correct:1,points:1});
+   const incorrect=timed();incorrect.state=transition(incorrect.state,'incorrect',incorrect,time);
+   expect(incorrect.state.excluded?.red).toBe(true);
+   expect(statistics(incorrect).find(r=>r.id==='red')).toMatchObject({incorrect:1,points:-1});
+   const dismissed=timed();dismissed.state=transition(dismissed.state,'dismiss',dismissed,time);
+   expect(canBuzz(dismissed.state,'a',dismissed.players!.a,dismissed.settings)).toBe(true);
+   expect(statistics(dismissed).find(r=>r.id==='red')).toMatchObject({incorrect:0,points:0,buzzes:1});
+  }
+ });
+ it('reopens all eligible buzzers on a host incorrect judgement if elimination is disabled',()=>{
+  const g=timed(3,false);
+  g.state=transition(g.state,'incorrect',g,13000);
+  expect(canBuzz(g.state,'a',g.players!.a,g.settings)).toBe(true);
+  expect(g.state.excluded).toBeUndefined();
+  expect(statistics(g).find(r=>r.id==='red')).toMatchObject({incorrect:1,points:-1});
+ });
+ it('freezes a paused countdown and continues from the remaining time on resume',()=>{
+  const g=timed();
+  g.state=transition(g.state,'pause',g,12000);
+  expect(answerRemainingMs(g.state,g.settings,30000)).toBe(3000);
+  g.state=transition(g.state,'resume',g,30000);
+  expect(answerRemainingMs(g.state,g.settings,30000)).toBe(3000);
+  expect(answerRemainingMs(g.state,g.settings,32999)).toBe(1);
+  expect(answerRemainingMs(g.state,g.settings,33000)).toBe(0);
+ });
+ it('undoes a late judgement and restores the pending buzz without restarting its timer',()=>{
+  const g=timed();
+  g.state=transition(g.state,'incorrect',g,15000);
+  g.state=transition(g.state,'undo',g,30000);
+  expect(g.state.buzz?.playerId).toBe('a');
+  expect(answerRemainingMs(g.state,g.settings,30000)).toBe(0);
+  expect(statistics(g).find(r=>r.id==='red')).toMatchObject({incorrect:0,points:0});
+  g.state=transition(g.state,'correct',g,32000);
+  expect(answerRemainingMs(g.state,g.settings,32000)).toBeUndefined();
+ });
+ it('does not count down for disabled or legacy settings or a final competitor without a buzz',()=>{
+  const g=timed();delete g.settings.answerTimeSeconds;
+  expect(answerRemainingMs(g.state,g.settings,20000)).toBeUndefined();
+  g.settings.answerTimeSeconds=5;
+  action(g,'incorrect');buz(g,'c','blue');action(g,'incorrect');
+  expect(g.state.phase).toBe('final');
+  expect(answerRemainingMs(g.state,g.settings,20000)).toBeUndefined();
+ });
+ it('clears timer state on dismiss, restart, next question and end',()=>{
+  for(const a of ['dismiss','restart','next','end'] as const){
+   const g=timed();g.state=transition(g.state,a,g,12000);
+   expect(answerRemainingMs(g.state,g.settings,12000)).toBeUndefined();
+   expect(g.state.pausedAnswerMs).toBeUndefined();
+  }
+ });
 });

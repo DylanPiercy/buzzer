@@ -1,7 +1,7 @@
 import { beforeAll,afterAll,beforeEach,describe,it,expect } from 'vitest';
 import { initializeTestEnvironment,assertFails,assertSucceeds,type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
-import { ref,set,update,get,remove,runTransaction } from 'firebase/database';
+import { ref,set,update,get,remove,runTransaction,serverTimestamp } from 'firebase/database';
 import { defaults,initialState,transition,playerNameKey,type Game } from '../src/game';
 let env:RulesTestEnvironment;
 const projectId='demo-buzzer';
@@ -209,6 +209,39 @@ describe('Realtime Database security',()=>{
   await assertFails(remove(ref(db('a'),path+'/playerNames/n:alice')));
   await assertSucceeds(set(ref(db('host'),path+'/state'),transition(g.state,'end',g)));
   await assertFails(rename('a','Alice','Alicia'));
+ });
+ it('permits only host lobby countdown settings within 3–15 seconds or off',async()=>{
+  const g=game();await assertSucceeds(set(ref(db('host'),path),g));
+  const setting=path+'/settings/answerTimeSeconds';
+  for(const seconds of [0,3,15,5]) await assertSucceeds(set(ref(db('host'),setting),seconds));
+  for(const seconds of [-1,1,2,16,3.5,'5',true]) await assertFails(set(ref(db('host'),setting),seconds));
+  await assertFails(set(ref(db('viewer'),setting),10));
+ });
+ it('requires an accepted server timestamp for timed buzzes and rejects forged timestamps',async()=>{
+  const g=game();g.settings.answerTimeSeconds=5;await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
+  await assertSucceeds(set(ref(db('host'),path+'/teams/blue'),{name:'Blue'}));
+  await assertSucceeds(join('a','Alice','red'));
+  await assertSucceeds(join('b','Bob','blue'));
+  const room=(await get(ref(db('host'),path))).val() as Game;
+  const state=transition(room.state,'start',room);
+  await assertSucceeds(set(ref(db('host'),path+'/state'),state));
+  await assertFails(set(ref(db('host'),path+'/settings/answerTimeSeconds'),10));
+  const r=ref(db('a'),path+'/state/buzz');
+  const buzz={playerId:'a',competitorId:'red',generation:state.generation};
+  await assertFails(set(r,buzz));
+  await assertFails(set(r,{...buzz,answerStartedAt:Date.now()+60000}));
+  await assertFails(set(r,{...buzz,answerStartedAt:Date.now()-60000}));
+  const result=await assertSucceeds(runTransaction(r,current=>current===null?{...buzz,answerStartedAt:serverTimestamp()}:undefined,{applyLocally:false}));
+  expect(result.committed).toBe(true);
+  const accepted=(await get(r)).val();
+  expect(accepted.answerStartedAt).toBeGreaterThan(Date.now()-5000);
+  expect(accepted.answerStartedAt).toBeLessThanOrEqual(Date.now()+1000);
+  await assertFails(set(ref(db('a'),path+'/state/buzz/answerStartedAt'),serverTimestamp()));
+  const live=(await get(ref(db('host'),path))).val() as Game;
+  await assertSucceeds(set(ref(db('host'),path+'/state'),transition(live.state,'incorrect',live,accepted.answerStartedAt+5000)));
+  const after=(await get(ref(db('host'),path))).val() as Game;
+  expect(after.state.excluded?.red).toBe(true);
  });
  it('rejects pre-populated player records at game creation',async()=>{const g=game();await assertFails(set(ref(db('host'),path),{...g,players:{a:{name:'Fake',teamId:'red',joinedAt:Date.now()}}}));});
 });

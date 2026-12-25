@@ -2,8 +2,8 @@ import { randomId } from './id';
 import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type HostedGame } from './history';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
-import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, type Unsubscribe } from 'firebase/database';
-import { defaults, initialState, transition, canBuzz, competitorId, playerNameKey, type Game, type GameState, type Action, type Settings, type Buzz } from './game';
+import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, serverTimestamp, type Unsubscribe } from 'firebase/database';
+import { defaults, initialState, transition, canBuzz, competitorId, playerNameKey, answerDurationMs, type Game, type GameState, type Action, type Settings } from './game';
 
 const env = import.meta.env;
 const emulated = env.VITE_USE_EMULATORS !== 'false';
@@ -204,7 +204,8 @@ export async function movePlayer(id: string, uid: string, _player: { name: strin
 export async function buzz(id: string, game: Game, uid: string): Promise<boolean> {
   const player = game.players?.[uid];
   if (!canBuzz(game.state, uid, player, game.settings)) return false;
-  const value: Buzz = { playerId: uid, competitorId: competitorId(uid, player!, game.settings)!, generation: game.state.generation };
+  const value = { playerId: uid, competitorId: competitorId(uid, player!, game.settings)!, generation: game.state.generation,
+    ...(answerDurationMs(game.settings) ? { answerStartedAt: serverTimestamp() } : {}) };
   try {
     const result = await runTransaction(roomRef(id, 'state/buzz'), current => current == null ? value : undefined, { applyLocally: false });
     return result.committed;
@@ -219,7 +220,8 @@ export async function hostAction(id: string, game: Game, action: Action) {
     if (!current) return undefined;
     // A retry may only operate on the exact state the host saw.
     if (current.generation !== game.state.generation || current.buzz?.playerId !== game.state.buzz?.playerId) return undefined;
-    try { return transition(current, action, game); } catch (e) { failure = e; return undefined; }
+    const time = now();
+    try { return transition(current, action, game, time); } catch (e) { failure = e; return undefined; }
   }, { applyLocally: false });
   if (failure) throw failure;
   if (!result.committed) throw new Error('The game changed. Review the current state and try again.');
