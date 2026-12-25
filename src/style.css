@@ -192,8 +192,8 @@ select { appearance: auto; }
 .home-card form { gap: 10px; }
 .code-input { font-family: ui-monospace, monospace; font-size: 1.15rem; font-variant-numeric: tabular-nums; letter-spacing: .22em; text-align: center; }
 .resume { max-width: 780px; margin: 20px auto; }
-.session { display: flex; justify-content: space-between; padding: 14px 0; border-top: 1px solid var(--line); color: var(--muted); }
-.session:hover { color: var(--brand); }
+.session { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); color: var(--text); }
+.session-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .narrow { max-width: 460px; margin: 38px auto; }
 .narrow h1 { font-size: clamp(1.9rem, 5vw, 2.45rem); margin: 10px 0 22px; }
 .narrow form { gap: 18px; }

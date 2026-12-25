@@ -31,7 +31,7 @@ function applyTheme(next: Theme, persist = false) {
   if (persist) try { localStorage.setItem(themeKey, next); } catch { /* optional preference */ }
 }
 applyTheme(theme);
-let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' = 'home';
+let uid = '', id = '', role: 'home' | 'join' | 'host' | 'player' | 'display' | 'stats' = 'home';
 let game: Game | null = null, connected = false, busy = false, error = '', notice = '', loading = true;
 let unwatch: (() => void) | undefined, unpresence: (() => void) | undefined, presenceKey = '';
 let routeEpoch = 0;
@@ -98,7 +98,7 @@ function setPresence() {
 async function loadRoute() {
   const epoch = ++routeEpoch; unwatch?.(); unpresence?.(); unwatch = unpresence = undefined; presenceKey = ''; game = null; error = notice = ''; busy = false; loading = true; previousBuzz = ''; draftName = draftTeam = draftTeamName = '';
   const [, path = '', gameId = ''] = location.pathname.split('/');
-  role = path === 'join' ? 'join' : ['host','player','display'].includes(path) ? path as typeof role : 'home';
+  role = path === 'join' ? 'join' : ['host','player','display','stats'].includes(path) ? path as typeof role : 'home';
   id = gameId; draftCode = new URLSearchParams(location.search).get('code') ?? '';
   void wakeScreen();
   render();
@@ -106,13 +106,18 @@ async function loadRoute() {
     uid = (await api.identity()).uid;
     if (epoch !== routeEpoch) return;
     if (role === 'join' && /^\d{6}$/.test(draftCode)) { const found = await api.findGame(draftCode); if (epoch === routeEpoch) go('/player/' + found); return; }
-    if (role === 'home' || role === 'join') { loading = false; render(); return; }
+    if (role === 'home' || role === 'join') {
+      loading = false; render();
+      if (role === 'home') void refreshHistory();
+      return;
+    }
     if (!/^[a-f0-9-]{20,40}$/.test(id)) throw new Error('Invalid game link.');
     unwatch = api.watchGame(id, incoming => {
       if (epoch !== routeEpoch) return;
       game = incoming; loading = false;
       if (!incoming || incoming.expiresAt <= api.now()) { game = null; error = 'This game has expired or does not exist.'; }
-      else if (role === 'host' && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
+      else if ((role === 'host' || role === 'stats') && incoming.owner !== uid) { game = null; error = 'This is a host-only link. Open it in the browser that created the game.'; }
+      if (game && (role === 'host' || role === 'stats')) api.rememberParticipation(id, game, uid);
       if (game && game.state.buzz) {
         const key = game.state.buzz.playerId;
         if (previousBuzz !== key && game.settings.sound && (role === 'host' || role === 'display')) playBuzz();
@@ -134,9 +139,15 @@ function header() {
 function shell(content: string, css = '') {
   return `${header()}<main class="container ${css}">${error ? `<div class="alert error" role="alert">${esc(error)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${notice ? `<div class="alert notice" role="status">${esc(notice)} <button type="button" data-action="clear" aria-label="Dismiss message">×</button></div>` : ''}${content}</main>`;
 }
+async function refreshHistory() {
+  const epoch = routeEpoch;
+  if (!uid || role !== 'home') return;
+  await api.refreshHostedRooms(uid);
+  if (epoch === routeEpoch) render();
+}
 function home() {
   const sessions = api.hostedRooms(uid);
-  return `<section class="hero"><h1>Ready to <em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<a class="session" href="/host/${r.id}" data-nav="/host/${r.id}"><span>Game ${esc(r.code)}</span><span>Reopen →</span></a>`).join('')}</section>` : ''}`;
+  return `<section class="hero"><h1>Ready to <em>buzz in?</em></h1><p>The live buzzer for your next quiz night.</p></section><div class="home-grid"><section class="panel home-card"><h2>Host a game</h2><p>Create a room, invite players and run the quiz.</p>${btn('Create game →','create','primary',busy || !connected)}</section><section class="panel home-card"><h2>Join a game</h2><p>Enter the six-digit code from your quiz host.</p><form data-form="join-code"><label class="sr-only" for="code">Game code</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" value="${esc(draftCode)}" required autocomplete="off" class="code-input"><button class="button primary" ${disabled(busy || !connected)}>Join game →</button></form></section></div>${sessions.length ? `<section class="panel resume"><h2>Your recent games</h2>${sessions.map(r => `<div class="session"><span>Game ${esc(r.code)}</span><div class="session-actions"><a class="button small" href="/stats/${esc(r.id)}" data-nav="/stats/${esc(r.id)}">View stats</a><button type="button" class="button small danger-outline" data-action="delete-history" data-room="${esc(r.id)}" aria-label="Delete game ${esc(r.code)} from recent games">Delete</button></div></div>`).join('')}</section>` : ''}`;
 }
 function joinPanel() {
   return `<section class="panel narrow"><h1>Join a game</h1><form data-form="join-code"><label for="code">Game code</label><input id="code" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" value="${esc(draftCode)}" required><button class="button primary" ${disabled(busy || !connected)}>Find game</button></form></section>`;
@@ -216,8 +227,9 @@ function displayView(g: Game) {
 }
 function results(g: Game, host: boolean) {
   const rows = statistics(g), winners = rows.filter(r=>r.points===rows[0]?.points);
+  const ended = g.state.phase === 'ended';
   const metrics = [['Most buzzes','buzzes'],['Most correct','correct'],['Most incorrect','incorrect']] as const;
-  return `<section class="results-hero"><span class="eyebrow">FINAL RESULTS · ${g.state.completed} QUESTIONS</span><h1>${esc(winners.map(r=>r.name).join(' & ') || 'No winner')}</h1><p>${winners.length>1?'Joint winners': 'Winner'} · ${rows[0]?.points ?? 0} ${rows[0]?.points === 1 ? 'point' : 'points'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,'Final leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}<a class="button primary" href="/" data-nav="/">Back to home</a></div>`;
+  return `<section class="results-hero"><span class="eyebrow">${ended ? 'FINAL RESULTS' : 'GAME STATISTICS'} · ${g.state.completed} QUESTIONS</span><h1>${esc(ended ? winners.map(r=>r.name).join(' & ') || 'No winner' : 'Game ' + g.code)}</h1><p>${ended ? (winners.length>1?'Joint winners':winners.length?'Winner':'No competitors') + ' · ' + (rows[0]?.points ?? 0) + (rows[0]?.points === 1 ? ' point' : ' points') : g.state.phase === 'lobby' ? 'Game not started' : 'Game has not ended · statistics so far'}</p></section><div class="metric-grid">${metrics.map(([label,key]) => { const highest=Math.max(0,...rows.map(r=>r[key])); return `<section class="panel metric"><span>${label}</span><strong>${highest}</strong><p>${esc(highest ? rows.filter(r=>r[key]===highest).map(r=>r.name).join(', '): '—')}</p></section>`; }).join('')}</div>${scoreTable(rows,ended?'Final leaderboard':'Leaderboard',true)}${g.settings.mode==='teams' ? scoreTable(statistics(g,true),'Individual contributions',true) : ''}<div class="toolbar">${host ? btn('Undo end game','undo','',busy || !connected || !canUndo(g.state)) : ''}<a class="button primary" href="/" data-nav="/">Back to home</a></div>`;
 }
 function render() {
   // Preserve unsaved form text and focus during incoming realtime updates.
@@ -233,6 +245,7 @@ function render() {
   else if (role==='join') content=joinPanel();
   else if (!game) content='<section class="panel narrow"><h1>Game unavailable</h1><a href="/" data-nav="/" class="button">Back to home</a></section>';
   else if (role==='host') content=game.state.phase==='lobby'?hostLobby(game):game.state.phase==='ended'?results(game,true):hostGame(game);
+  else if (role==='stats') content=results(game,false);
   else if (role==='player') content=playerView(game);
   else content=displayView(game);
   app.innerHTML = shell(content, role==='display'?'display-container':role==='player'?'player-container':'');
@@ -280,6 +293,15 @@ app.addEventListener('click', e => {
   if(target.dataset.removeTeam){if(confirm('Remove this team?'))void perform(()=>api.removeTeam(id,target.dataset.removeTeam!));return;}
   if(target.dataset.renameTeam && game){const t=target.dataset.renameTeam;const name=prompt('Team name',game.teams?.[t]?.name);if(name?.trim())void perform(()=>api.addTeam(id,name,t));return;}
   const action=target.dataset.action;
+  if(action==='delete-history' && role==='home' && target.dataset.room){
+    const room = api.hostedRooms(uid).find(r => r.id === target.dataset.room);
+    if(room && confirm('Remove game ' + room.code + ' from your recent games? This does not delete the game itself.')){
+      try { api.hideHostedRoom(room.id, uid); error=''; notice='Game removed from recent games.'; }
+      catch(e){ error=explain(e); }
+      render();
+    }
+    return;
+  }
   if(action==='change-name' && role==='player' && game?.players?.[uid] && game.nameIndexVersion === 1 && game.state.phase !== 'ended'){
     const name=prompt('Enter your new name',game.players[uid].name);
     if(name !== null) void perform(()=>api.changePlayerName(id,name),'Name updated.');
@@ -297,9 +319,10 @@ app.addEventListener('click', e => {
   if(game && role==='host' && action){const g=game;if(action==='end'&&!confirm('End the game and show final results?'))return;if(action==='restart'&&!confirm('Discard all attempts for this question?'))return;void perform(()=>api.hostAction(id,g,action as Action));}
 });
 window.addEventListener('storage', event => {
+  if (event.key === api.hostedHistoryKey && role === 'home') render();
   if (event.key === themeKey && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue);
 });
 window.addEventListener('popstate',()=>void loadRoute());
-api.monitorConnection(value=>{connected=value;render();});
+api.monitorConnection(value=>{connected=value;render();if(value && !loading && role==='home') void refreshHistory();});
 setInterval(()=>{if(game && game.expiresAt<=api.now()){game=null;error='This game has expired.';unwatch?.();setPresence();render();}},1000);
 void loadRoute();

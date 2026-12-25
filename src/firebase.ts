@@ -1,4 +1,5 @@
 import { randomId } from './id';
+import { hasGuest, recentGames, pendingGames, markParticipated, hideGame, type HostedGame } from './history';
 import { initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInAnonymously, onAuthStateChanged, type User } from 'firebase/auth';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, runTransaction, type Unsubscribe } from 'firebase/database';
@@ -37,24 +38,46 @@ let timeOffset = 0;
 onValue(ref(db, '.info/serverTimeOffset'), s => { timeOffset = Number(s.val()) || 0; });
 export const now = () => Date.now() + timeOffset;
 
-type Saved = { id: string; code: string; expiresAt: number; owner: string };
-function saved(): Saved[] { try { return JSON.parse(localStorage.getItem('buzzer-hosted') ?? '[]'); } catch { return []; } }
-function store(entries: Saved[]) { try { localStorage.setItem('buzzer-hosted', JSON.stringify(entries)); } catch { /* storage unavailable */ } }
-export function hostedRooms(uid: string): Saved[] { return saved().filter(r => r.owner === uid && r.expiresAt > now()); }
-async function cleanExpired(uid: string) {
+export const hostedHistoryKey = 'buzzer-hosted';
+function saved(): HostedGame[] { try { return JSON.parse(localStorage.getItem(hostedHistoryKey) ?? '[]'); } catch { return []; } }
+function store(entries: HostedGame[]): boolean {
+  try { localStorage.setItem(hostedHistoryKey, JSON.stringify(entries)); return true; }
+  catch { return false; }
+}
+export function hostedRooms(uid: string): HostedGame[] { return recentGames(saved(), uid, now()); }
+export function rememberParticipation(id: string, game: Game, uid: string) {
+  if (game.owner !== uid || !hasGuest(game)) return;
   const entries = saved();
-  const retained = [];
-  for (const r of entries) {
-    if (r.owner !== uid || r.expiresAt > now()) { retained.push(r); continue; }
+  if (entries.some(r => r.id === id && r.owner === uid && !r.participated)) {
+    store(markParticipated(entries, id, uid));
+  }
+}
+export function hideHostedRoom(id: string, uid: string) {
+  if (!store(hideGame(saved(), id, uid))) throw new Error('Could not update recent games in this browser.');
+}
+export async function refreshHostedRooms(uid: string) {
+  // Backfill old entries and catch a guest who joined while the host was away.
+  await Promise.all(pendingGames(saved(), uid, now()).map(async r => {
+    try {
+      const game = (await get(roomRef(r.id))).val() as Game | null;
+      if (game) rememberParticipation(r.id, game, uid);
+    } catch { /* offline, expired or deleted rooms stay hidden */ }
+  }));
+}
+async function cleanExpired(uid: string) {
+  const removed = new Set<string>();
+  for (const r of saved()) {
+    if (r.owner !== uid || r.expiresAt > now()) continue;
     try {
       await remove(roomRef(r.id));
       const existing = (await get(codeRef(r.code))).val();
       if (existing?.gameId === r.id && existing.owner === uid) {
         await runTransaction(codeRef(r.code), value => value?.gameId === r.id && value.owner === uid ? null : undefined, { applyLocally: false });
       }
-    } catch { retained.push(r); }
+      removed.add(r.id);
+    } catch { /* retain for a later cleanup attempt */ }
   }
-  store(retained);
+  if (removed.size) store(saved().filter(r => r.owner !== uid || !removed.has(r.id)));
 }
 export async function createGame(): Promise<string> {
   const user = await identity();
@@ -67,7 +90,7 @@ export async function createGame(): Promise<string> {
     await set(roomRef(id), game);
     try {
       const claim = await runTransaction(codeRef(code), value => !value || value.expiresAt <= now() ? { gameId: id, owner: user.uid, expiresAt } : undefined, { applyLocally: false });
-      if (claim.committed) { store([...saved(), { id, code, expiresAt, owner: user.uid }]); return id; }
+      if (claim.committed) { store([...saved(), { id, code, expiresAt, owner: user.uid, participated: false }]); return id; }
     } catch (e) { await remove(roomRef(id)); throw e; }
     await remove(roomRef(id));
   }

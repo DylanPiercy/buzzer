@@ -37,6 +37,7 @@ Full-screen, clipboard and wake lock support varies by browser and may require H
 | `/` | Create or join a game |
 | `/join?code=123456` | Join by numerical code |
 | `/host/<game-id>` | Host lobby, game and results |
+| `/stats/<game-id>` | Host’s read-only game statistics |
 | `/player/<game-id>` | Player joining, lobby, buzzer and results |
 | `/display/<game-id>` | Read-only lobby, game and results |
 
@@ -79,6 +80,7 @@ To keep using the local emulators after configuring production, leave the develo
 
 ## Implementation notes
 
+- **src/history.ts** — recent-game eligibility and local history filtering.
 - **src/game.ts** — pure game state machine, eligibility, scoring, reversible host actions and results.
 - **src/firebase.ts** — anonymous identity, game creation, join-code and player-name reservations, player name changes, realtime subscriptions, presence, transactions and persistence.
 - **src/main.ts** — routes and views for the host, player, display and results, plus QR codes and optional audio/wake lock.
@@ -94,6 +96,7 @@ To keep using the local emulators after configuring production, leave the develo
 - Team points from a final-competitor answer without a buzz belong to the team only (not attributed to an arbitrary individual). Individual contributions credit answers to the accepted buzzer.
 - Player names are unique within a game irrespective of case or surrounding whitespace, including disconnected players. Host removal in the lobby releases the name; a player who simply leaves keeps their reservation and rejoining restores their identity. New games use atomic name reservations. Players can change their own name in the lobby or during play, keeping their identity, team, scores and attempts. The previous reservation is released atomically; names are locked once the game ends. Existing games created before this feature can continue with existing players, but cannot accept new players; create a new game to enable name uniqueness.
 - Players joining mid-game in individual mode become eligible next question; players joining an existing eligible team may buzz for the team immediately. Host settings and roster management are limited to the lobby. Leave game disconnects that browser tab and returns to the home page without deleting player membership, scores or attempts. Rejoining the same room on the same browser profile restores their existing player, even when mid-game joining is disabled. Disconnected competitors remain eligible and count towards the roster; the host can remove absent players in the lobby or advance a question during gameplay. A team is shown as offline only if none of its members are connected.
+- Recent games are stored in the host’s browser and appear only after another player joins or the game starts. View stats opens a read-only view of the current or final leaderboard; Delete removes the entry from history only, without affecting other devices or the game itself. Hidden and unused rooms are still tracked for expiry cleanup.
 - A game expires 48 hours after creation. Expired games are denied by read/write rules. Codes can be reclaimed when expired. The host's browser removes its expired games and obsolete code records upon creating a subsequent game; for rooms whose hosts never return, periodically remove expired entries under `games` and `codes` in Firebase Console. Spark has no scheduled Cloud Functions; there is intentionally no automatic server-side purge.
 - The invite code grants access to the opaque game URL. Anyone with that URL can read game state (after anonymous authentication), including the display, but only joined competitors can buzz and only the creator can judge. The interface intentionally does not show another player's active buzzer on competitor screens; this is presentation privacy, not cryptographic secrecy. Do not store private question/answer content in game data. The host is the trusted quiz administrator.
 - Display is read-only in its UI; opening its URL does not confer permissions. A host using the same browser retains their normal host Firebase identity. The host link is not a transferable credential; losing browser auth storage loses host authority. Use a trustworthy browser and keep its data until the game is over.
