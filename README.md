@@ -48,7 +48,7 @@ Use an actual game ID created by the app; the example code and IDs are placehold
 
 ### Pair a TV or projector
 
-Open Buzzer on the TV, select **Open a display**, then **Pair with QR code**. On the device and in the browser that originally created the game, scan the QR code, select the active game and press **Connect display**. The TV automatically navigates to the read-only display; the host returns to their game. Only the authenticated owner of an active game can confirm pairing. The QR token is randomly generated, single-use, and expires after five minutes. The TV can also open the display using the six-digit game code.
+Open Buzzer on the TV, select **Open a display**, then **Pair with QR code**. On the host lobby or live game screen, select **Scan display QR**, grant camera permission and point the camera at the TV. A valid QR code automatically connects the TV to the currently hosted game without leaving the host screen. If the camera is unavailable, paste the pairing link or use the six-digit game code on the TV. Camera access requires HTTPS or localhost. The system camera can also open the QR link in the same hosting browser, where the host can select their game. Only the authenticated owner of an active game can confirm pairing. The QR token is randomly generated, single-use, and expires after five minutes. The TV can also open the display using the six-digit game code.
 
 Pairing needs no native TV app or casting service; the TV browser must support the website and Firebase.
 

@@ -2,7 +2,7 @@ import './style.css';
 import QRCode from 'qrcode';
 import { canBuzz, canUndo, competitorId, eligible, roster, statistics, answerDurationMs, answerRemainingMs, questionResolved, type Game, type Action, type Stats, type Settings } from './game';
 import * as api from './firebase';
-import { confirmDialog, nameDialog, copyDialog, dismissDialog } from './dialogs';
+import { confirmDialog, nameDialog, copyDialog, dismissDialog, scanDisplayDialog } from './dialogs';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -235,7 +235,7 @@ function displayEntry() {
 }
 function displayPair() {
   if (pairExpired || !pairToken) return `<section class="panel narrow"><h1>Pair your display</h1><p>This pairing code is no longer available.</p>${btn('Generate new QR code','new-pair','primary',!connected)} <a class="button" data-nav="/display" href="/display">Back</a></section>`;
-  return `<section class="panel pair-screen"><h1>Pair your display</h1><p>On the phone or device hosting the game, scan this QR code using the same browser that created the game.</p><div class="pair-qr">${qrImage(routeLink('pair',pairToken),'Scan to pair this display')}</div><p role="status">${connected ? 'Waiting for the host to connect…' : 'Waiting for connection…'}</p><p class="muted">The QR code is valid for five minutes and can only be used once.</p><a class="button" data-nav="/display" href="/display">Cancel</a></section>`;
+  return `<section class="panel pair-screen"><h1>Pair your display</h1><p>On your host screen, select Scan display QR and point the camera at this code.</p><div class="pair-qr">${qrImage(routeLink('pair',pairToken),'Scan to pair this display')}</div><p role="status">${connected ? 'Waiting for the host to connect…' : 'Waiting for connection…'}</p><p class="muted">The QR code is valid for five minutes and can only be used once.</p><details class="pair-details"><summary>Manual pairing link</summary>${copyRow(routeLink('pair',pairToken),'Copy link')}</details><a class="button" data-nav="/display" href="/display">Cancel</a></section>`;
 }
 function confirmPair() {
   if (error && !/^[a-f0-9]{32}$/.test(id)) return '<section class="panel narrow"><h1>Invalid pairing link</h1><a class="button" data-nav="/" href="/">Back to home</a></section>';
@@ -258,7 +258,7 @@ function settings(g: Game) {
 function hostLobby(g: Game) {
   const count = Object.keys(roster(g.players,g.teams,g.settings)).length;
   const unassigned = g.settings.mode === 'teams' && Object.values(g.players ?? {}).some(p => !p.teamId || !g.teams?.[p.teamId]);
-  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',busy || !connected || count<2 || unassigned)}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack">${settings(g)}<section class="panel"><h2>Big screen</h2><p>Open this read-only view on a TV or projector. On the TV, open Buzzer and choose Open a display to enter the game code or pair by QR.</p>${copyRow(routeLink('display',id),'Copy URL')}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></section></div></div>`;
+  return `<div class="page-heading"><div><span class="eyebrow">GAME LOBBY</span><h1>Get everyone in.</h1></div>${btn('Start game →','start','primary',busy || !connected || count<2 || unassigned)}</div><p class="muted">${count} competing ${g.settings.mode === 'teams' ? 'teams' : 'players'} · At least two required.${unassigned ? ' Assign all players to teams before starting.' : ''}</p><div class="columns"><div class="stack">${invite(g)}${playerList(g,true)}</div><div class="stack"><section class="panel"><h2>Big screen</h2><p>On the TV, choose Open a display, then Pair with QR code.</p><div class="toolbar">${btn('Scan display QR','scan-display','primary',busy || !connected)}<a class="button" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${copyRow(routeLink('display',id),'Copy URL')}</section>${settings(g)}</div></div>`;
 }
 function scoreTable(rows: Stats[], title = 'Leaderboard', full = false) {
   return `<section class="panel leaderboard"><h2>${title}</h2><div class="table-scroll"><table><thead><tr><th>Competitor</th><th>Points</th>${full ? '<th>Buzzes</th><th>Correct</th><th>Wrong</th><th>Accuracy</th>' : ''}</tr></thead><tbody>${rows.map((r,i) => `<tr><td><span class="rank">${i+1}</span> ${esc(r.name)}</td><td class="score">${r.points}</td>${full ? `<td>${r.buzzes}</td><td>${r.correct}</td><td>${r.incorrect}</td><td>${r.accuracy}%</td>` : ''}</tr>`).join('') || '<tr><td colspan="6" class="muted">No competitors yet</td></tr>'}</tbody></table></div></section>`;
@@ -303,7 +303,7 @@ function stage(g: Game, host = false) {
 function hostGame(g: Game) {
   const off = busy || !connected;
   const judged = g.state.phase === 'judged';
-  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}`;
+  return `<div class="page-heading"><div><span class="eyebrow">LIVE GAME · ${esc(g.code)}</span><h2>Host controls</h2></div><div class="toolbar host-display-actions">${btn('Scan display QR','scan-display','small',off)}<a class="button small" target="_blank" rel="noopener" href="/display/${id}">Open display ↗</a></div></div>${stage(g,true)}<section class="toolbar">${judged ? (!questionResolved(g.state) ? btn('Skip to next question','next','',off) : '') : btn('Next question','next','',off)}${btn('Restart question','restart','',off)}${btn(judged?'Undo judgement':'Undo last action','undo','',off || !canUndo(g.state))}${judged?'':btn(g.state.phase==='paused'?'Resume':'Pause',g.state.phase==='paused'?'resume':'pause','',off)}${btn('End game','end','danger-outline',off)}</section><div class="columns">${availability(g)}${scoreTable(statistics(g))}</div>${g.settings.midGameJoin ? invite(g) : ''}`;
 }
 function joinPlayer(g: Game) {
   const teams = Object.entries(g.teams ?? {});
@@ -459,6 +459,17 @@ app.addEventListener('click', async e => {
     return;
   }
   const action=target.dataset.action;
+  if(action==='scan-display'){
+    const canPair=()=>role==='host' && !!game && game.owner===uid && game.state.phase!=='ended';
+    if(!canPair() || busy || !connected)return;
+    const token=await scanDisplayDialog(location.origin);
+    if(token && stillHere()){
+      if(!canPair() || !connected){error='The host game is no longer available or you are offline.';render();}
+      else void perform(()=>api.connectDisplay(token,roomId),'Display connected.');
+    }
+    return;
+  }
+
   if(action==='delete-history' && role==='home' && target.dataset.room){
     const room = api.hostedRooms(uid).find(r => r.id === target.dataset.room);
     if(room && await confirmDialog({title:'Remove recent game?',description:`Game ${room.code} will be removed from your recent games. The game itself will not be deleted.`,confirmLabel:'Remove',danger:true}) && stillHere()){

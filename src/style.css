@@ -477,3 +477,18 @@ body.dialog-open { overflow: hidden; }
   .dialog-actions .button { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .buzzer-dialog { animation: none; } }
+
+.dialog-scanner { display: grid; gap: 10px; }
+.scanner-preview {
+  position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 14px;
+  background: #080a0f; border: 1px solid var(--line-strong);
+}
+.scanner-preview video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.scanner-preview::after {
+  content: ''; position: absolute; inset: 14%; border: 2px solid rgba(255,255,255,.8);
+  border-radius: 14px; pointer-events: none;
+}
+.scanner-status { font-size: .85rem; }
+.host-display-actions { justify-content: flex-end; gap: 8px; }
+.pair-details { margin: 12px auto; max-width: 600px; }
+.pair-details summary { cursor: pointer; color: var(--muted); font-size: .88rem; }
