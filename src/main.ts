@@ -67,7 +67,7 @@ async function wakeScreen() {
 }
 document.addEventListener('visibilitychange', () => { void wakeScreen(); });
 const online = (playerId: string) => !!Object.keys(game?.presence?.[playerId] ?? {}).length;
-const names = (g: Game) => ({ ...roster(g.players, g.teams, g.settings), ...g.state.competitors });
+const names = (g: Game) => ({ ...g.state.competitors, ...roster(g.players, g.teams, g.settings) });
 function setPresence() {
   const key = game && ((role === 'host' && game.owner === uid) || (role === 'player' && game.players?.[uid])) ? id + ':' + uid : '';
   if (key === presenceKey) return;
@@ -187,7 +187,7 @@ function playerView(g: Game) {
   else if (ready) { label='BUZZ'; description='Tap when you know the answer.'; style='ready'; }
   else if (busy) { label='SENDING'; description='Waiting for confirmation…'; }
   else if (s.phase!=='lobby') { label='LOCKED'; description='Waiting for the current answer.'; }
-  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-bolt">ϟ</span><span>${label}</span></button><p class="player-status" role="status">${description}</p>${btn('Leave game','leave-game','small')}</section>`;
+  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-bolt">ϟ</span><span>${label}</span></button><p class="player-status" role="status">${description}</p>${g.nameIndexVersion === 1 ? `<div class="toolbar">${btn('Change name','change-name','small',busy || !connected)}${btn('Leave game','leave-game','small')}</div>` : btn('Leave game','leave-game','small')}</section>`;
 }
 function displayView(g: Game) {
   if (g.state.phase==='ended') return results(g,false);
@@ -257,6 +257,11 @@ app.addEventListener('click', e => {
   if(target.dataset.removeTeam){if(confirm('Remove this team?'))void perform(()=>api.removeTeam(id,target.dataset.removeTeam!));return;}
   if(target.dataset.renameTeam && game){const t=target.dataset.renameTeam;const name=prompt('Team name',game.teams?.[t]?.name);if(name?.trim())void perform(()=>api.addTeam(id,name,t));return;}
   const action=target.dataset.action;
+  if(action==='change-name' && role==='player' && game?.players?.[uid] && game.nameIndexVersion === 1 && game.state.phase !== 'ended'){
+    const name=prompt('Enter your new name',game.players[uid].name);
+    if(name !== null) void perform(()=>api.changePlayerName(id,name),'Name updated.');
+    return;
+  }
   if(action==='leave-game' && role==='player' && game?.players?.[uid]){
     if(confirm('Leave this game? Your player and scores will be saved. You can rejoin using the same code on this browser.')) go('/');
     return;

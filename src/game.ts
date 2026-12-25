@@ -132,7 +132,7 @@ export function statistics(game: Game, individual = false): Stats[] {
     if (!rows.has(id)) rows.set(id, { id, name, points: 0, buzzes: 0, correct: 0, incorrect: 0, accuracy: 0 });
     return rows.get(id)!;
   };
-  const source = individual ? Object.fromEntries(Object.entries(game.players ?? {}).map(([id, p]) => [id, { id, name: p.name }])) : { ...roster(game.players, game.teams, game.settings), ...game.state.competitors };
+  const source = individual ? Object.fromEntries(Object.entries(game.players ?? {}).map(([id, p]) => [id, { id, name: p.name }])) : { ...game.state.competitors, ...roster(game.players, game.teams, game.settings) };
   Object.values(source).forEach(c => add(c.id, c.name));
   for (const a of Object.values(game.state.attempts ?? {})) {
     const id = individual ? a.playerId : a.competitorId;

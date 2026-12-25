@@ -108,6 +108,37 @@ export async function join(id: string, name: string, teamId?: string) {
     throw error;
   }
 }
+export async function changePlayerName(id: string, name: string) {
+  const user = await identity();
+  name = name.trim();
+  const nameKey = playerNameKey(name);
+  const game = (await get(roomRef(id))).val() as Game | null;
+  const player = game?.players?.[user.uid];
+  if (!game || !player) throw new Error('You are no longer in this game.');
+  if (game.state.phase === 'ended') throw new Error('Names cannot be changed after the game ends.');
+  if (game.nameIndexVersion !== 1 || !player.nameKey) throw new Error('Name changes are not supported for this older game.');
+  const owner = game.playerNames?.[nameKey];
+  if (owner && owner !== user.uid) throw new Error('That name is already in use. Please choose another.');
+  if (player.name === name) return;
+  const changes: Record<string, string | null> = {
+    [`players/${user.uid}/name`]: name,
+    [`players/${user.uid}/nameKey`]: nameKey
+  };
+  if (player.nameKey !== nameKey) {
+    changes[`playerNames/${player.nameKey}`] = null;
+    changes[`playerNames/${nameKey}`] = user.uid;
+  }
+  try {
+    // Release the old name and claim the new one in the same atomic operation.
+    await update(roomRef(id), changes);
+  } catch (error) {
+    if (/permission.denied/i.test(String(error))) {
+      const current = (await get(roomRef(id))).val() as Game | null;
+      if (current?.playerNames?.[nameKey] && current.playerNames[nameKey] !== user.uid) throw new Error('That name is already in use. Please choose another.');
+    }
+    throw error;
+  }
+}
 export function presence(id: string, uid: string): () => void {
   const connection = roomRef(id, `presence/${uid}/${randomId()}`);
   let stopped = false;

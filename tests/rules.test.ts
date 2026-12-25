@@ -13,6 +13,12 @@ function join(uid:string,name:string,teamId?:string,roomPath=path){
  name=name.trim();const nameKey=playerNameKey(name);
  return update(ref(db(uid),roomPath),{[`players/${uid}`]:{name,nameKey,joinedAt:Date.now(),...(teamId?{teamId}:{})},[`playerNames/${nameKey}`]:uid});
 }
+function rename(uid:string,oldName:string,newName:string){
+ const previous=playerNameKey(oldName), name=newName.trim(), nameKey=playerNameKey(name);
+ const changes:Record<string,string|null>={[`players/${uid}/name`]:name,[`players/${uid}/nameKey`]:nameKey};
+ if(previous!==nameKey){changes[`playerNames/${previous}`]=null;changes[`playerNames/${nameKey}`]=uid;}
+ return update(ref(db(uid),path),changes);
+}
 async function seed(eliminateOnIncorrect=true){
  const g=game();g.settings.eliminateOnIncorrect=eliminateOnIncorrect;await assertSucceeds(set(ref(db('host'),path),g));
  await assertSucceeds(set(ref(db('host'),path+'/teams/red'),{name:'Red'}));
@@ -111,6 +117,50 @@ describe('Realtime Database security',()=>{
   await env.withSecurityRulesDisabled(async context=>{await set(ref(context.database(),path),legacy);});
   await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'a',generation:legacy.state.generation}));
   await assertFails(join('c','Charlie'));
+ });
+ it('allows renaming during a live question without changing identity, team, buzz or score history',async()=>{
+  const g=await seed();
+  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation}));
+  const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'correct',current);
+  await assertSucceeds(set(ref(db('host'),path+'/state'),next));
+  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:next.generation}));
+  const before=(await get(ref(db('host'),path))).val() as Game;
+  await assertSucceeds(rename('a','Alice','Alicia'));
+  const after=(await get(ref(db('host'),path))).val() as Game;
+  expect(after.players?.a).toMatchObject({name:'Alicia',teamId:'red',joinedAt:before.players?.a.joinedAt});
+  expect(after.state).toEqual(before.state);
+  expect(after.playerNames?.['n:alice']).toBeUndefined();
+  expect(after.playerNames?.['n:alicia']).toBe('a');
+ });
+ it('rejects renaming to an existing name, permits case-only changes and frees the previous name',async()=>{
+  const g=game();g.settings.mode='individual';await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(join('a','Alice'));await assertSucceeds(join('b','Bob'));
+  await assertFails(rename('a','Alice','  bOB  '));
+  expect((await get(ref(db('host'),path+'/players/a/name'))).val()).toBe('Alice');
+  await assertSucceeds(rename('a','Alice','ALICE'));
+  expect((await get(ref(db('host'),path+'/playerNames/n:alice'))).val()).toBe('a');
+  await assertSucceeds(rename('a','ALICE','Alicia'));
+  await assertSucceeds(join('c','Alice'));
+ });
+ it('allows only one competing rename to the same name',async()=>{
+  const g=game();g.settings.mode='individual';await assertSucceeds(set(ref(db('host'),path),g));
+  await assertSucceeds(join('a','Alice'));await assertSucceeds(join('b','Bob'));
+  const [one,two]=await Promise.allSettled([rename('a','Alice','Sam'),rename('b','Bob','sAM')]);
+  expect([one,two].filter(r=>r.status==='fulfilled')).toHaveLength(1);
+  const snapshot=(await get(ref(db('host'),path))).val() as Game;
+  expect(Object.keys(snapshot.players??{})).toHaveLength(2);
+  expect(Object.keys(snapshot.playerNames??{})).toHaveLength(2);
+ });
+ it('blocks index bypass, changes to other players, roster changes through rename, and post-game renaming',async()=>{
+  const g=await seed();
+  await assertFails(set(ref(db('a'),path+'/players/a/name'),'Different'));
+  await assertFails(set(ref(db('a'),path+'/players/b/name'),'BOB'));
+  await assertFails(set(ref(db('a'),path+'/players/a/joinedAt'),0));
+  await assertFails(set(ref(db('a'),path+'/players/a/teamId'),'blue'));
+  await assertFails(update(ref(db('a'),path),{'players/a/name':'Alicia','players/a/nameKey':'n:alicia','playerNames/n:alicia':'a'}));
+  await assertFails(remove(ref(db('a'),path+'/playerNames/n:alice')));
+  await assertSucceeds(set(ref(db('host'),path+'/state'),transition(g.state,'end',g)));
+  await assertFails(rename('a','Alice','Alicia'));
  });
  it('rejects pre-populated player records at game creation',async()=>{const g=game();await assertFails(set(ref(db('host'),path),{...g,players:{a:{name:'Fake',teamId:'red',joinedAt:Date.now()}}}));});
 });
