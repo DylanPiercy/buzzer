@@ -48,6 +48,20 @@ describe('Realtime Database security',()=>{
  it('blocks joining after start by default, but permits self-join in lobby',async()=>{await seed();await assertFails(join('late','Late','red'));await assertFails(set(ref(db('a'),path+'/players/a/name'),'New name'));});
  it('enforces team exclusion and host judgement',async()=>{const g=await seed();await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:next.generation}));});
  it('allows only the lobby host to change the boolean elimination setting',async()=>{const g=game();await assertSucceeds(set(ref(db('host'),path),g));const setting=path+'/settings/eliminateOnIncorrect';await assertSucceeds(set(ref(db('host'),setting),false));await assertFails(set(ref(db('viewer'),setting),true));await assertFails(set(ref(db('host'),setting),'false'));expect((await get(ref(db('host'),setting))).val()).toBe(false);});
+ it.each(['displayAnimations','gameSoundEffects','countdownSoundEffects'] as const)('allows only the lobby host to change %s',async(key)=>{
+  await assertSucceeds(set(ref(db('host'),path),game()));
+  const setting=path+'/settings/'+key;
+  await assertSucceeds(set(ref(db('host'),setting),false));
+  await assertFails(set(ref(db('viewer'),setting),true));
+  await assertFails(set(ref(db('host'),setting),'false'));
+  expect((await get(ref(db('host'),setting))).val()).toBe(false);
+  await env.clearDatabase();await seed();
+  await assertFails(set(ref(db('host'),setting),false));
+ });
+ it('allows legacy rooms without effect settings',async()=>{
+  const g=game();delete g.settings.displayAnimations;delete g.settings.gameSoundEffects;delete g.settings.countdownSoundEffects;
+  await assertSucceeds(set(ref(db('host'),path),g));
+ });
  it('permits a fresh buzz from the same team when elimination is disabled',async()=>{const g=await seed(false);const r=path+'/state/buzz';await assertFails(set(ref(db('host'),path+'/settings/eliminateOnIncorrect'),true));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:next.generation}));const reopened=transition(next,'reopen',current);await assertSucceeds(set(ref(db('host'),path+'/state'),reopened));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:reopened.generation}));});
  it('retains a disconnected player and permits reconnecting with the same identity during a game',async()=>{
   const g=await seed();const playerRef=ref(db('a'),path+'/players/a');

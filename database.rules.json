@@ -52,6 +52,15 @@
           "sound": {
             ".validate": "newData.isBoolean()"
           },
+          "displayAnimations": {
+            ".validate": "newData.isBoolean()"
+          },
+          "gameSoundEffects": {
+            ".validate": "newData.isBoolean()"
+          },
+          "countdownSoundEffects": {
+            ".validate": "newData.isBoolean()"
+          },
           "$other": {
             ".validate": "false"
           }

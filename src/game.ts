@@ -2,7 +2,7 @@ import type { DisplayConnection } from './display-presence';
 
 export type Mode = 'teams' | 'individual';
 export type Phase = 'lobby' | 'open' | 'final' | 'judged' | 'paused' | 'ended';
-export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; answerTimeSeconds?: number; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean }
+export interface Settings { mode: Mode; correctPoints: number; incorrectPoints: number; eliminateOnIncorrect?: boolean; answerTimeSeconds?: number; skipFinalBuzz: boolean; midGameJoin: boolean; sound: boolean; displayAnimations?: boolean; gameSoundEffects?: boolean; countdownSoundEffects?: boolean }
 export interface Player { name: string; nameKey?: string; teamId?: string; joinedAt: number }
 export interface Team { name: string; nameKey?: string }
 export type Players = Record<string, Player>;
@@ -21,7 +21,7 @@ export interface StateCore {
 export interface GameState extends StateCore { undo?: { before: StateCore; expectedBuzz?: string } }
 export interface Game { owner: string; code: string; createdAt: number; expiresAt: number; nameIndexVersion?: 1; playerNames?: Record<string, string>; teamNameIndexVersion?: 1; teamNames?: Record<string, string>; settings: Settings; players?: Players; teams?: Teams; state: GameState; presence?: Record<string, Record<string, boolean>>; displays?: Record<string, DisplayConnection> }
 export type Action = 'start' | 'correct' | 'incorrect' | 'dismiss' | 'reopen' | 'next' | 'restart' | 'pause' | 'resume' | 'end' | 'undo';
-export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, answerTimeSeconds: 0, skipFinalBuzz: true, midGameJoin: false, sound: true };
+export const defaults: Settings = { mode: 'teams', correctPoints: 1, incorrectPoints: 0, eliminateOnIncorrect: true, answerTimeSeconds: 0, skipFinalBuzz: true, midGameJoin: false, sound: true, displayAnimations: true, gameSoundEffects: true, countdownSoundEffects: true };
 // Encode RTDB-forbidden key characters without losing punctuation or introducing aliases.
 // Keep this in sync with the player and team nameKey validation in database.rules.json.
 export function playerNameKey(name: string): string {

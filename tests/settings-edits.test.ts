@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { SettingsEdits } from '../src/settings-edits';
+import { SettingsEdits, isSettingKey } from '../src/settings-edits';
 
 describe('lobby setting autosave', () => {
+  it('automatically saves independent effect preferences', () => {
+    const edits = new SettingsEdits();
+    for (const key of ['displayAnimations','gameSoundEffects','countdownSoundEffects'] as const) {
+      expect(isSettingKey(key)).toBe(true);
+      edits.edit(key,false);
+    }
+    expect(edits.batch().patch).toEqual({displayAnimations:false,gameSoundEffects:false,countdownSoundEffects:false});
+    edits.acknowledge(edits.batch());
+    expect(edits.pending).toBe(false);
+  });
   it('captures only changed fields and preserves an invalid number for editing', () => {
     const edits=new SettingsEdits();
     edits.edit('correctPoints','');

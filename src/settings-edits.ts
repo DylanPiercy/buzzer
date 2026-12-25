@@ -2,7 +2,7 @@ import type { Settings } from './game';
 
 export type SettingKey = keyof Settings;
 export type SettingRaw = string | boolean;
-const keys: SettingKey[] = ['mode', 'correctPoints', 'incorrectPoints', 'eliminateOnIncorrect', 'answerTimeSeconds', 'skipFinalBuzz', 'midGameJoin', 'sound'];
+const keys: SettingKey[] = ['mode', 'correctPoints', 'incorrectPoints', 'eliminateOnIncorrect', 'answerTimeSeconds', 'skipFinalBuzz', 'midGameJoin', 'sound', 'displayAnimations', 'gameSoundEffects', 'countdownSoundEffects'];
 export function isSettingKey(key: string): key is SettingKey { return keys.includes(key as SettingKey); }
 
 function parse(key: SettingKey, raw: SettingRaw): string | number | boolean | undefined {
