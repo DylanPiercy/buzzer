@@ -46,10 +46,24 @@ function playBuzz() {
 function enableAudio() {
   try { audioContext ??= new AudioContext(); void audioContext.resume().catch(() => {}); } catch { /* optional audio */ }
 }
+let wakePending = false;
+function wantsWake(): boolean {
+  return !!game && game.state.phase !== 'ended' &&
+    (role === 'display' || (role === 'player' && !!game.players?.[uid]));
+}
 async function wakeScreen() {
-  if (wake && (role !== 'player' && role !== 'display' || game?.state.phase === 'ended')) { await wake.release().catch(() => {}); wake = undefined; }
-  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || (role !== 'player' && role !== 'display') || game?.state.phase === 'ended' || wake && !wake.released) return;
-  try { wake = await navigator.wakeLock.request('screen'); } catch { /* optional, requires HTTPS or localhost */ }
+  if (wake && !wantsWake()) {
+    const previous = wake; wake = undefined;
+    await previous.release().catch(() => {});
+  }
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || !wantsWake() || wakePending || (wake && !wake.released)) return;
+  wakePending = true;
+  try {
+    const requested = await navigator.wakeLock.request('screen');
+    if (wantsWake()) wake = requested;
+    else await requested.release();
+  } catch { /* optional, requires HTTPS or localhost */ }
+  finally { wakePending = false; }
 }
 document.addEventListener('visibilitychange', () => { void wakeScreen(); });
 const online = (playerId: string) => !!Object.keys(game?.presence?.[playerId] ?? {}).length;
@@ -65,6 +79,7 @@ async function loadRoute() {
   const [, path = '', gameId = ''] = location.pathname.split('/');
   role = path === 'join' ? 'join' : ['host','player','display'].includes(path) ? path as typeof role : 'home';
   id = gameId; draftCode = new URLSearchParams(location.search).get('code') ?? '';
+  void wakeScreen();
   render();
   try {
     uid = (await api.identity()).uid;
@@ -131,7 +146,10 @@ function availability(g: Game) {
   return `<section class="panel"><h2>${g.settings.mode === 'teams' ? 'Teams' : 'Players'}</h2><ul class="status-list">${rows.map(c => {
     const out = !!g.state.excluded?.[c.id], active = g.state.buzz?.competitorId === c.id || g.state.finalCompetitor === c.id;
     const pending = !g.state.competitors?.[c.id];
-    return `<li><span>${esc(c.name)}</span><span class="pill ${out ? 'out' : active ? 'active' : pending ? 'pending' : 'ready'}">${out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : 'Eligible'}</span></li>`;
+    const present = g.settings.mode === 'teams'
+      ? Object.entries(g.players ?? {}).some(([pid,p]) => p.teamId === c.id && online(pid))
+      : online(c.id);
+    return `<li><span>${esc(c.name)}${!present ? ' <small class="muted">· Offline</small>' : ''}</span><span class="pill ${out ? 'out' : active ? 'active' : pending ? 'pending' : 'ready'}">${out ? 'Eliminated' : active ? 'Answering' : pending ? 'Next question' : 'Eligible'}</span></li>`;
   }).join('') || '<li class="muted">No competitors yet</li>'}</ul></section>`;
 }
 function stage(g: Game, host = false) {
@@ -169,7 +187,7 @@ function playerView(g: Game) {
   else if (ready) { label='BUZZ'; description='Tap when you know the answer.'; style='ready'; }
   else if (busy) { label='SENDING'; description='Waiting for confirmation…'; }
   else if (s.phase!=='lobby') { label='LOCKED'; description='Waiting for the current answer.'; }
-  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-bolt">ϟ</span><span>${label}</span></button><p class="player-status" role="status">${description}</p></section>`;
+  return `<section class="player-view"><div class="player-heading"><span class="eyebrow">${s.phase==='lobby'?'LOBBY':`QUESTION ${s.question}`}</span><h1>${esc(p.name)}</h1>${g.settings.mode==='teams' ? `<p>${esc(g.teams?.[p.teamId ?? '']?.name ?? 'No team')}</p>` : ''}</div><button type="button" data-action="buzz" class="buzzer ${style}" ${disabled(!ready)}><span class="buzzer-bolt">ϟ</span><span>${label}</span></button><p class="player-status" role="status">${description}</p>${btn('Leave game','leave-game','small')}</section>`;
 }
 function displayView(g: Game) {
   if (g.state.phase==='ended') return results(g,false);
@@ -239,6 +257,10 @@ app.addEventListener('click', e => {
   if(target.dataset.removeTeam){if(confirm('Remove this team?'))void perform(()=>api.removeTeam(id,target.dataset.removeTeam!));return;}
   if(target.dataset.renameTeam && game){const t=target.dataset.renameTeam;const name=prompt('Team name',game.teams?.[t]?.name);if(name?.trim())void perform(()=>api.addTeam(id,name,t));return;}
   const action=target.dataset.action;
+  if(action==='leave-game' && role==='player' && game?.players?.[uid]){
+    if(confirm('Leave this game? Your player and scores will be saved. You can rejoin using the same code on this browser.')) go('/');
+    return;
+  }
   if(action==='clear'){error=notice='';render();return;}
   if(action==='sound'){notice='Sound enabled on this device.';render();return;}
   if(action==='fullscreen'){if(!document.documentElement.requestFullscreen){notice='Full screen is unavailable in this browser.';render();return;}void (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()).catch(()=>{notice='Full screen is unavailable in this browser.';render();});return;}

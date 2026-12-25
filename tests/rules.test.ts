@@ -1,7 +1,7 @@
 import { beforeAll,afterAll,beforeEach,describe,it,expect } from 'vitest';
 import { initializeTestEnvironment,assertFails,assertSucceeds,type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
-import { ref,set,get,runTransaction } from 'firebase/database';
+import { ref,set,get,remove,runTransaction } from 'firebase/database';
 import { defaults,initialState,transition,type Game } from '../src/game';
 let env:RulesTestEnvironment;
 const projectId='demo-buzzer';
@@ -30,5 +30,21 @@ describe('Realtime Database security',()=>{
  it('enforces team exclusion and host judgement',async()=>{const g=await seed();await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:next.generation}));});
  it('allows only the lobby host to change the boolean elimination setting',async()=>{const g=game();await assertSucceeds(set(ref(db('host'),path),g));const setting=path+'/settings/eliminateOnIncorrect';await assertSucceeds(set(ref(db('host'),setting),false));await assertFails(set(ref(db('viewer'),setting),true));await assertFails(set(ref(db('host'),setting),'false'));expect((await get(ref(db('host'),setting))).val()).toBe(false);});
  it('permits a fresh buzz from the same team when elimination is disabled',async()=>{const g=await seed(false);const r=path+'/state/buzz';await assertFails(set(ref(db('host'),path+'/settings/eliminateOnIncorrect'),true));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));const current=(await get(ref(db('host'),path))).val() as Game;const next=transition(current.state,'incorrect',current);await assertSucceeds(set(ref(db('host'),path+'/state'),next));await assertFails(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:g.state.generation}));await assertSucceeds(set(ref(db('a'),r),{playerId:'a',competitorId:'red',generation:next.generation}));});
+ it('retains a disconnected player and permits reconnecting with the same identity during a game',async()=>{
+  const g=await seed();const playerRef=ref(db('a'),path+'/players/a');
+  const original=(await get(playerRef)).val();
+  await assertSucceeds(set(ref(db('a'),path+'/presence/a/first'),true));
+  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:g.state.generation}));
+  const current=(await get(ref(db('host'),path))).val() as Game;
+  const next=transition(current.state,'correct',current);
+  await assertSucceeds(set(ref(db('host'),path+'/state'),next));
+  await assertSucceeds(remove(ref(db('a'),path+'/presence/a/first')));
+  expect((await get(ref(db('host'),path+'/presence/a'))).exists()).toBe(false);
+  expect((await get(playerRef)).val()).toEqual(original);
+  expect((await get(ref(db('host'),path+'/state/attempts'))).val()).toEqual(next.attempts);
+  await assertFails(set(ref(db('viewer'),path+'/presence/a/other'),true));
+  await assertSucceeds(set(ref(db('a'),path+'/presence/a/second'),true));
+  await assertSucceeds(set(ref(db('a'),path+'/state/buzz'),{playerId:'a',competitorId:'red',generation:next.generation}));
+ });
  it('rejects pre-populated player records at game creation',async()=>{const g=game();await assertFails(set(ref(db('host'),path),{...g,players:{a:{name:'Fake',teamId:'red',joinedAt:Date.now()}}}));});
 });
