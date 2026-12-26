@@ -1,0 +1,243 @@
+/* LifeLoom-inspired shared design tokens, adapted for a live quiz interface. */
+:root {
+  color-scheme: dark;
+
+  --bg: #0b0d12;
+  --surface: #12151d;
+  --surface-soft: #171b24;
+  --surface-raised: #1d2330;
+  --text: #f4f6fb;
+  --muted: #a6adbb;
+  --line: #282e3a;
+  --line-strong: #3d4658;
+  --brand: #a69fff;
+  --brand-start: #6557df;
+  --brand-end: #794bc9;
+  --brand-soft: rgb(129 120 255 / 14%);
+  --success: #64e3af;
+  --success-bg: #16392e;
+  --danger: #ff9b9e;
+  --danger-bg: #3b242d;
+  --warning: #fbd38b;
+  --warning-bg: #3b3022;
+  --focus: #abafff;
+  --header-bg: rgb(11 13 18 / 86%);
+  --glow-1: rgb(99 102 241 / 14%);
+  --glow-2: rgb(124 58 237 / 9%);
+  --shadow: 0 14px 40px rgb(0 0 0 / 18%);
+  --radius-sm: 12px;
+  --radius: 20px;
+  --max: 1180px;
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f7f8fb;
+  --surface: #fff;
+  --surface-soft: #f4f5f9;
+  --surface-raised: #eceef5;
+  --text: #111827;
+  --muted: #5b6576;
+  --line: #e1e4ec;
+  --line-strong: #c2c9d6;
+  --brand: #5145cd;
+  --brand-start: #5446d7;
+  --brand-end: #7343c6;
+  --brand-soft: #eeebff;
+  --success: #116f50;
+  --success-bg: #e0f6eb;
+  --danger: #ad293d;
+  --danger-bg: #ffebed;
+  --warning: #855210;
+  --warning-bg: #fff2dc;
+  --focus: #6658dd;
+  --header-bg: rgb(247 248 251 / 88%);
+  --glow-1: rgb(79 70 229 / 7%);
+  --glow-2: rgb(124 58 237 / 5%);
+  --shadow: 0 12px 36px rgb(17 24 39 / 7%);
+}
+
+/* Base and header */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 300px;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 12% 0%, var(--glow-1), transparent 32rem),
+    radial-gradient(ellipse at 92% 10%, var(--glow-2), transparent 30rem), var(--bg);
+  color: var(--text);
+  font-family:
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+}
+
+#app {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button,
+a,
+input,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: clamp(2rem, 4.7vw, 3.2rem);
+  line-height: 1.1;
+  letter-spacing: -0.045em;
+}
+
+h2 {
+  font-size: 1.3rem;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+
+h3 {
+  font-size: 1.05rem;
+  margin-top: 1.4rem;
+}
+
+p {
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  min-height: 68px;
+  padding: 12px max(24px, calc((100vw - var(--max)) / 2));
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  background: var(--header-bg);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(18px);
+}
+
+.brand {
+  font-size: 1.45rem;
+  font-weight: 850;
+  letter-spacing: -0.045em;
+  white-space: nowrap;
+}
+
+.brand:hover {
+  color: var(--brand);
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.role-tag {
+  text-transform: capitalize;
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 650;
+  border-right: 1px solid var(--line);
+  padding-right: 14px;
+}
+
+.connection {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.connection span,
+.presence {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7b8495;
+  flex-shrink: 0;
+}
+
+.presence.present {
+  background: #26b981;
+}
+
+.theme-toggle {
+  min-height: 36px;
+  min-width: 60px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.theme-toggle:hover {
+  border-color: var(--brand);
+  color: var(--text);
+}
+
+.container {
+  width: min(var(--max), 100%);
+  margin: 0 auto;
+  padding: 30px 24px 40px;
+  flex: 1;
+}

@@ -14,6 +14,7 @@ export default defineConfig({
       'tests/connection-recovery.test.ts',
       'tests/buzz-feedback.test.ts',
       'tests/display-audio.test.ts',
+      'tests/ui-rendering.test.ts',
     ],
   },
 });

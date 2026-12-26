@@ -95,15 +95,19 @@ To keep using the local emulators after configuring production, leave the develo
 
 ## Implementation notes
 
-- **src/game.ts** — pure game state machine, eligibility, scoring, reversible host actions and results.
-- **src/firebase.ts** — anonymous identity, game creation, PIN and name reservations, player/team changes, realtime subscriptions, presence, transactions and persistence.
-- **src/main.ts** — routes, host/player/display/results views, game controls, QR codes and optional audio/wake lock.
+- **src/main.ts**, **src/bootstrap.ts** — initialise the application, bind browser events and load the current route; enforce the canonical domain before Firebase starts.
+- **src/models/** — shared TypeScript models for games, settings, players, teams, judgements and display pairing.
+- **src/domain/** — pure game engine and statistics. `src/game.ts` is the public entry point for these models and rules.
+- **src/services/firebase/** — separate modules for authentication, rooms and PINs, player/team membership, presence, displays, settings and game transactions. `src/firebase.ts` is the public service entry point.
+- **src/app/** — browser-local state and controllers for routing, room subscriptions, user actions, settings autosave, media and timers.
+- **src/ui/views/** — home/join, host, player, display and results screens.
+- **src/ui/components/** — reusable QR invitations, roster, settings and question-stage components. `src/ui/layout.ts`, `src/ui/render.ts` and `src/ui/html.ts` provide the shared shell, rendering and escaped markup helpers.
 - **src/question-clock.ts**, **src/game-timeout.ts** — question timings, timing statistics, inactivity/offline expiry and timed-out results.
 - **src/settings-edits.ts**, **src/history.ts**, **src/connection-recovery.ts** — autosave validation, recent games and connection recovery.
 - **src/display-scanner.ts**, **src/display-presence.ts** — QR camera scanning and display connection tracking.
 - **src/display-audio.ts**, **src/game-effects.ts**, **src/game-sounds.ts**, **src/display-effects.ts**, **src/buzz-feedback.ts** — browser audio, live game-show effects, animations and vibration.
-- **src/bootstrap.ts**, **src/canonical.ts**, **src/id.ts** — canonical-domain redirect, app startup and random IDs.
-- **src/dialogs.ts**, **src/style.css** — themed dialogs, responsive layouts, light/dark themes and tactile buzzer states.
+- **src/canonical.ts**, **src/id.ts** — canonical-domain redirect and random IDs.
+- **src/dialogs.ts**, **src/styles/** — themed dialogs, responsive layouts, light/dark themes and tactile buzzer states. `src/style.css` imports the stylesheets in cascade order.
 - **database.rules.json** — deny-by-default rules, room/PIN access, host authority, unique names, lifecycle enforcement and server-validated buzz writes.
 - **tests/** — unit tests and Firebase Emulator integration/security tests.
 

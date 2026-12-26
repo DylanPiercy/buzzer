@@ -1,0 +1,96 @@
+/* Results and TV display */
+.results-hero {
+  text-align: center;
+  padding: 28px 0;
+}
+
+.results-hero h1 {
+  color: var(--brand);
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.metric span {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.metric strong {
+  display: block;
+  margin: 6px 0;
+  font-size: 2rem;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.metric p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.results-hero ~ .leaderboard {
+  margin: 18px 0;
+}
+
+.display-container {
+  width: min(1450px, 100%);
+}
+
+.display-container .stage {
+  min-height: 275px;
+}
+
+.display-container .stage h1 {
+  font-size: clamp(2.7rem, 7vw, 6rem);
+}
+
+.display-container .join-code {
+  font-size: clamp(2rem, 5vw, 4.6rem);
+}
+
+.display-lobby {
+  align-items: start;
+}
+
+.lobby-team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+
+.lobby-team {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.lobby-team h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.lobby-team .people {
+  margin: 8px 0 0;
+}
+
+.lobby-team .person {
+  padding: 8px 0;
+}
+
+.display-connections .person {
+  gap: 10px;
+}
+
+.lobby-team .person:first-child {
+  border-top: 0;
+}

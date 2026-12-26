@@ -1,0 +1,177 @@
+/* Shared surfaces, typography and controls */
+.panel {
+  min-width: 0;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.panel h2 {
+  margin-bottom: 12px;
+}
+
+.panel p {
+  margin-bottom: 10px;
+}
+
+.eyebrow {
+  display: inline-block;
+  font-size: 0.72rem;
+  letter-spacing: 0.11em;
+  font-weight: 750;
+  color: var(--muted);
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px 17px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  color: var(--text);
+  font-size: 0.94rem;
+  font-weight: 700;
+  text-align: center;
+  white-space: normal;
+  transition:
+    transform 0.16s ease,
+    background 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+/* Context-specific button layout precedes interactive states. */
+.home-card > .button,
+.home-card > form {
+  margin-top: auto;
+}
+
+.settings .button {
+  align-self: flex-end;
+}
+
+.decision .button {
+  min-width: 125px;
+}
+
+.toolbar .button {
+  flex: 0 1 auto;
+}
+
+.dialog-actions .button {
+  min-width: 96px;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--surface-raised);
+  border-color: var(--brand);
+}
+
+.button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.button.primary {
+  background: linear-gradient(135deg, var(--brand-start), var(--brand-end));
+  color: white;
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgb(79 70 229 / 22%);
+}
+
+.button.primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #5142ca, #6a3bb7);
+  border-color: transparent;
+}
+
+.button.success {
+  background: #107b50;
+  color: white;
+  border-color: transparent;
+}
+
+.button.success:hover:not(:disabled) {
+  background: #096940;
+  border-color: transparent;
+}
+
+.button.danger {
+  background: #b72e43;
+  color: white;
+  border-color: transparent;
+}
+
+.button.danger:hover:not(:disabled) {
+  background: #9e2335;
+  border-color: transparent;
+}
+
+.button.danger-outline {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: transparent;
+}
+
+.button.danger-outline:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+.button.small {
+  font-size: 0.82rem;
+  min-height: 40px;
+  padding: 7px 13px;
+}
+
+.button.secondary {
+  background: var(--surface-raised);
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+
+input,
+select {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: var(--surface-soft);
+  color: var(--text);
+}
+
+input::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+select {
+  appearance: auto;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}

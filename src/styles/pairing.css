@@ -1,0 +1,25 @@
+/* Display pairing */
+.display-home {
+  grid-column: 1 / -1;
+  min-height: 0;
+}
+
+.pair-option {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.pair-screen {
+  max-width: 740px;
+  margin: 28px auto;
+  text-align: center;
+}
+
+.pair-qr {
+  margin: 24px auto;
+}
+
+.pair-qr .qr {
+  width: min(380px, 80vw);
+}

@@ -1,0 +1,216 @@
+/* Themed, accessible dialogs — shared by all game screens. */
+body.dialog-open {
+  overflow: hidden;
+}
+
+.buzzer-dialog {
+  width: min(460px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  margin: auto;
+  overflow: auto;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-top: 3px solid var(--brand);
+  border-radius: 22px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 34%);
+  animation: dialog-in 0.18s ease-out;
+}
+
+.buzzer-dialog.is-danger {
+  border-top-color: var(--danger);
+}
+
+.buzzer-dialog:not([open]) {
+  display: none;
+}
+
+.buzzer-dialog::backdrop,
+.dialog-fallback-backdrop {
+  background: rgb(5 8 16 / 68%);
+  backdrop-filter: blur(5px);
+}
+
+.dialog-fallback-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+
+.buzzer-dialog[data-fallback] {
+  position: fixed;
+  z-index: 101;
+  inset: 50% auto auto 50%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  animation: none;
+}
+
+.dialog-form {
+  padding: 24px;
+  gap: 16px;
+}
+
+.dialog-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialog-heading h2 {
+  font-size: 1.45rem;
+  line-height: 1.2;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+
+.dialog-close {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.dialog-close:hover {
+  color: var(--text);
+  border-color: var(--brand);
+}
+
+.dialog-description {
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+.dialog-field input {
+  min-height: 48px;
+}
+
+.dialog-field input[readonly] {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+
+.dialog-field input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.dialog-error {
+  color: var(--danger);
+  font-size: 0.82rem;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.buzzer-dialog [hidden] {
+  display: none !important;
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (width <= 480px) {
+  .dialog-form {
+    padding: 20px;
+  }
+
+  .dialog-actions .button {
+    flex: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .buzzer-dialog {
+    animation: none;
+  }
+}
+
+.dialog-scanner {
+  display: grid;
+  gap: 10px;
+}
+
+.scanner-preview {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #080a0f;
+  border: 1px solid var(--line-strong);
+}
+
+.scanner-preview video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.scanner-preview::after {
+  content: '';
+  position: absolute;
+  inset: 14%;
+  border: 2px solid rgb(255 255 255 / 80%);
+  border-radius: 14px;
+  pointer-events: none;
+}
+
+.scanner-status {
+  font-size: 0.85rem;
+}
+
+.host-display-actions {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pair-actions {
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.settings-status {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.settings-status.settings-error {
+  color: var(--danger);
+}
+
+.settings input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.settings [hidden] {
+  display: none !important;
+}
+
+.display-connections .person > .button {
+  margin-left: auto;
+}

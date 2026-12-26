@@ -1,0 +1,147 @@
+/* Player: a single large tactile button, not a decorative illustration. */
+.player-container {
+  max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.player-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 20px;
+}
+
+.player-heading h1 {
+  margin: 4px 0;
+  font-size: clamp(1.9rem, 5vw, 2.45rem);
+  overflow-wrap: anywhere;
+}
+
+.player-heading {
+  max-width: 100%;
+}
+
+.player-heading p {
+  font-size: 1.04rem;
+}
+
+.buzzer {
+  --face-high: #455065;
+  --face-low: #293343;
+  --rim: #202836;
+  --base: #111722;
+  --face-text: #eef2f8;
+  --halo: transparent;
+
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%, 390px, max(220px, calc(100vh - 285px)));
+  width: min(100%, 390px, max(220px, calc(100svh - 285px)));
+  aspect-ratio: 1;
+  border: clamp(9px, 2.6vw, 14px) solid var(--rim);
+  border-radius: 50%;
+  padding: 18px;
+  background: linear-gradient(155deg, var(--face-high) 0%, var(--face-low) 100%);
+  color: var(--face-text);
+  box-shadow:
+    0 10px 0 var(--base),
+    0 17px 28px rgb(0 0 0 / 21%),
+    0 0 0 5px var(--halo),
+    inset 0 2px 1px rgb(255 255 255 / 26%),
+    inset 0 -7px 12px rgb(0 0 0 / 14%);
+  touch-action: manipulation;
+  user-select: none;
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    background 0.16s ease;
+}
+
+.buzzer::before {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.buzzer-label {
+  font-size: clamp(1.35rem, 6vw, 2.7rem);
+  font-weight: 850;
+  letter-spacing: -0.035em;
+  line-height: 1.06;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.buzzer:disabled {
+  opacity: 1;
+}
+
+.buzzer.ready {
+  --face-high: #8cf1c8;
+  --face-low: #34c991;
+  --rim: #25865f;
+  --base: #14583e;
+  --face-text: #092f23;
+  --halo: rgb(53 201 145 / 16%);
+}
+
+.buzzer.ready .buzzer-label {
+  font-size: clamp(2.6rem, 10vw, 4.2rem);
+}
+
+.buzzer.ready:hover:not(:disabled) {
+  --face-high: #a0f6d4;
+  --face-low: #45dca2;
+}
+
+.buzzer.ready:active:not(:disabled) {
+  transform: translateY(7px);
+  box-shadow:
+    0 3px 0 var(--base),
+    0 9px 14px rgb(0 0 0 / 17%),
+    0 0 0 5px var(--halo),
+    inset 0 3px 7px rgb(0 0 0 / 15%);
+}
+
+.buzzer.answering {
+  --face-high: #c1b9ff;
+  --face-low: #a398f2;
+  --rim: #6555be;
+  --base: #41347f;
+  --face-text: #251c58;
+  --halo: rgb(129 120 255 / 14%);
+}
+
+.buzzer.eliminated {
+  --face-high: #ed9097;
+  --face-low: #ce5966;
+  --rim: #9d3546;
+  --base: #651b2e;
+  --face-text: #351018;
+}
+
+.player-status {
+  max-width: 350px;
+  margin-top: 6px;
+  font-size: 1rem;
+}
+
+.player-view .toolbar {
+  margin: 0;
+}
+
+.team-editor {
+  width: min(100%, 350px);
+  text-align: left;
+}
+
+.team-editor .toolbar {
+  justify-content: flex-end;
+}

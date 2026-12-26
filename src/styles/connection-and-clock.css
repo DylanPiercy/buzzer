@@ -1,0 +1,186 @@
+/* Connection recovery banners. */
+.connection-banner {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 16px;
+  padding: 11px 14px;
+  font-size: 0.88rem;
+  border: 1px solid currentcolor;
+  border-radius: var(--radius-sm);
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.connection-banner.lost {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.connection-banner span {
+  overflow-wrap: anywhere;
+}
+
+.display-container .connection-banner {
+  font-size: clamp(0.9rem, 1.5vw, 1.2rem);
+}
+
+@keyframes connection-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connection span {
+    animation: none !important;
+  }
+}
+
+@media (width <= 360px) {
+  .connection {
+    font-size: 0.72rem;
+    white-space: normal;
+  }
+}
+
+/* Question stopwatch: separate from the optional answer countdown. */
+.question-clock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: min(100%, 250px);
+  padding: 9px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+}
+
+.question-clock div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.question-clock span {
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.question-clock small {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.question-clock strong {
+  font-size: clamp(1.6rem, 4vw, 2.2rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.question-clock.running {
+  border-color: color-mix(in srgb, var(--success) 55%, var(--line));
+}
+
+.settings label small {
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.question-clock.running small {
+  color: var(--success);
+}
+
+.answer-timer.urgent strong {
+  color: var(--danger);
+}
+
+.question-clock.urgent {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.display-container .question-clock {
+  min-width: min(100%, 320px);
+  padding: 12px 18px;
+}
+
+.display-container .question-clock span {
+  font-size: clamp(0.9rem, 1.5vw, 1.2rem);
+}
+
+.display-container .question-clock strong {
+  font-size: clamp(2rem, 4vw, 3rem);
+}
+
+.question-timing-results {
+  margin-block: 18px;
+}
+
+.question-timing-results > h2 {
+  margin-bottom: 12px;
+}
+
+.question-timing-results .timing-hint {
+  margin-bottom: 12px;
+  font-size: 0.85rem;
+}
+
+.question-time-cell {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Connection recovery status indicators. Text labels remain clear without relying on colour. */
+.connection.connected span,
+.connection.restored span {
+  background: #26b981;
+}
+
+.connection.lost {
+  color: var(--danger);
+}
+
+.connection.lost span {
+  background: var(--danger);
+}
+
+.connection.reconnecting,
+.connection.syncing,
+.connection.connecting {
+  color: var(--warning);
+}
+
+.connection.reconnecting span,
+.connection.syncing span,
+.connection.connecting span {
+  background: var(--warning);
+  animation: connection-pulse 1.5s ease-in-out infinite;
+}
+
+.connection.restored {
+  color: var(--success);
+}
+
+/* Contextual list and invitation layout overrides. */
+.invite > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.person > span:nth-child(2),
+.status-list li > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.display-connections .person > span:nth-child(2) {
+  flex: 1;
+}
